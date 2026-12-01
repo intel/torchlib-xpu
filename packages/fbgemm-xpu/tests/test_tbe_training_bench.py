@@ -13,7 +13,7 @@ import torch
 from click.testing import CliRunner
 from fbgemm_gpu.split_embedding_configs import SparseType
 from fbgemm_gpu.tbe.bench import TBEDataConfig
-from fbgemm_xpu.bench import tbe_training
+from fbgemm_xpu.bench import tbe_training, tensors
 
 _CONFIGS = sorted(
     (Path(__file__).resolve().parents[1] / "bench" / "tbe" / "configs").glob("*.json")
@@ -147,7 +147,7 @@ def test_dense_reference_accumulates_in_float64(small_config_path):
 
 
 def test_chunked_check_finds_mismatch_past_first_chunk(monkeypatch):
-    monkeypatch.setattr(tbe_training, "_CHECK_CHUNK", 4)
+    monkeypatch.setattr(tensors, "_CHECK_CHUNK", 4)
     expected = torch.zeros(3, 4)
     tbe_training._assert_close_chunked(expected.clone(), expected, "same")
     actual = expected.clone()
@@ -160,7 +160,7 @@ def test_chunked_check_finds_mismatch_past_first_chunk(monkeypatch):
 
 def test_device_copy_in_slices_matches_whole_copy(monkeypatch):
     # 10 bytes: slices of 5 FP16 elements, the last one shorter.
-    monkeypatch.setattr(tbe_training, "_COPY_BYTES", 10)
+    monkeypatch.setattr(tensors, "_COPY_BYTES", 10)
     source = torch.arange(12, dtype=torch.float16)
     copy = tbe_training._to_device(source, torch.device("cpu"))
     assert copy.data_ptr() != source.data_ptr()  # nosec B101

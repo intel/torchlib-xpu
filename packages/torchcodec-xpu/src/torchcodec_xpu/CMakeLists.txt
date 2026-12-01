@@ -64,6 +64,7 @@ function(make_torchcodec_xpu_libraries torchcodec_variant)
     set(libname "xpu_ops${torchcodec_variant}")
     set(sources
         ColorConversionKernel.cpp
+        VaDmaBufExport.cpp
         XpuDeviceInterface.cpp)
 
     if($ENV{CXX} MATCHES "icpx")

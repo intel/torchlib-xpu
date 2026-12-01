@@ -18,6 +18,7 @@
 #include "ColorConversionKernel.h"
 #include "Cache.h"
 #include "FFMPEGCommon.h"
+#include "VaDmaBufExport.h"
 #include "XpuDeviceInterface.h"
 
 extern "C" {
@@ -384,18 +385,11 @@ torch::stable::Tensor XpuDeviceInterface::AVFrameToTensor(
     const UniqueAVFrame& frame) {
   TORCH_CHECK_EQ(frame->format, AV_PIX_FMT_VAAPI);
 
-  VADRMPRIMESurfaceDescriptor desc{};
-
-  VAStatus sts = vaExportSurfaceHandle(
+  xpu::VaDmaBufExport dma_buf(
       getVaDisplayFromAV(frame.get()),
       (VASurfaceID)(uintptr_t)frame->data[3],
-      VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
-      VA_EXPORT_SURFACE_READ_ONLY,
-      &desc);
-  TORCH_CHECK(
-      sts == VA_STATUS_SUCCESS,
-      "vaExportSurfaceHandle failed: ",
-      vaErrorStr(sts));
+      VA_EXPORT_SURFACE_READ_ONLY);
+  const VADRMPRIMESurfaceDescriptor& desc = dma_buf.desc();
 
   TORCH_CHECK(desc.num_objects == 1, "Expected 1 fd, got ", desc.num_objects);
   TORCH_CHECK(desc.num_layers == 1, "Expected 1 layer, got ", desc.num_layers);
@@ -408,24 +402,7 @@ torch::stable::Tensor XpuDeviceInterface::AVFrameToTensor(
   context->syclContext = c10::xpu::get_device_context();
   context->zeCtx = ze_context_;
 
-  ze_external_memory_import_fd_t import_fd_desc{};
-  import_fd_desc.stype = ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMPORT_FD;
-  import_fd_desc.flags = ZE_EXTERNAL_MEMORY_TYPE_FLAG_DMA_BUF;
-  import_fd_desc.fd = desc.objects[0].fd;
-
-  ze_device_mem_alloc_desc_t alloc_desc{};
-  alloc_desc.stype = ZE_STRUCTURE_TYPE_DEVICE_MEM_ALLOC_DESC;
-  alloc_desc.pNext = &import_fd_desc;
-  void* usm_ptr = nullptr;
-
-  ze_result_t res = zeMemAllocDevice(
-      context->zeCtx, &alloc_desc, desc.objects[0].size, 0, ze_device_, &usm_ptr);
-  TORCH_CHECK(
-      res == ZE_RESULT_SUCCESS, "Failed to import fd=", desc.objects[0].fd);
-
-  if (!l0_owns_fd_) {
-    close(desc.objects[0].fd);
-  }
+  void* usm_ptr = dma_buf.import_to_l0(ze_context_, ze_device_, l0_owns_fd_);
 
   std::unique_ptr<DLManagedTensor> dl_dst = std::make_unique<DLManagedTensor>();
   int64_t* shape = (int64_t*)malloc(3*sizeof(int64_t));
@@ -616,43 +593,15 @@ bool XpuDeviceInterface::convert_av_frame_to_frame_output_with_sycl(
   DEBUG_LOG(xpu::VERBOSE, "Using SYCL kernel backend for conversion");
   TORCH_CHECK_EQ(frame.format, AV_PIX_FMT_VAAPI);
 
-  VADRMPRIMESurfaceDescriptor desc{};
-  VAStatus sts = vaExportSurfaceHandle(
+  xpu::VaDmaBufExport dma_buf(
       getVaDisplayFromAV(const_cast<AVFrame*>(&frame)),
       (VASurfaceID)(uintptr_t)frame.data[3],
-      VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
-      VA_EXPORT_SURFACE_READ_ONLY,
-      &desc);
-  TORCH_CHECK(
-      sts == VA_STATUS_SUCCESS,
-      "vaExportSurfaceHandle failed: ",
-      vaErrorStr(sts));
+      VA_EXPORT_SURFACE_READ_ONLY);
+  const VADRMPRIMESurfaceDescriptor& desc = dma_buf.desc();
 
   TORCH_CHECK(desc.num_objects == 1, "Expected 1 fd, got ", desc.num_objects);
 
-  ze_external_memory_import_fd_t import_fd_desc{};
-  import_fd_desc.stype = ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMPORT_FD;
-  import_fd_desc.flags = ZE_EXTERNAL_MEMORY_TYPE_FLAG_DMA_BUF;
-  import_fd_desc.fd = desc.objects[0].fd;
-
-  ze_device_mem_alloc_desc_t alloc_desc{};
-  alloc_desc.stype = ZE_STRUCTURE_TYPE_DEVICE_MEM_ALLOC_DESC;
-  alloc_desc.pNext = &import_fd_desc;
-  void* usm_ptr = nullptr;
-
-  ze_result_t res = zeMemAllocDevice(
-      ze_context_,
-      &alloc_desc,
-      desc.objects[0].size,
-      0,
-      ze_device_,
-      &usm_ptr);
-  TORCH_CHECK(
-      res == ZE_RESULT_SUCCESS, "Failed to import fd=", desc.objects[0].fd);
-
-  if (!l0_owns_fd_) {
-    close(desc.objects[0].fd);
-  }
+  void* usm_ptr = dma_buf.import_to_l0(ze_context_, ze_device_, l0_owns_fd_);
 
   convertNV12ToRGB(
       c10::xpu::getCurrentXPUStream(device_.index()),
@@ -888,17 +837,11 @@ UniqueAVFrame XpuDeviceInterface::convert_tensor_to_av_frame_for_encoding_with_s
   VADisplay display = getVaDisplayFromAV(vaFrame.get());
   VASurfaceID surfaceId = (VASurfaceID)(uintptr_t)vaFrame->data[3];
 
-  VADRMPRIMESurfaceDescriptor desc{};
-  VAStatus sts = vaExportSurfaceHandle(
+  xpu::VaDmaBufExport dma_buf(
       display,
       surfaceId,
-      VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
-      VA_EXPORT_SURFACE_WRITE_ONLY,  // write for encoding (vs. READ_ONLY for decoding)
-      &desc);
-  TORCH_CHECK(
-      sts == VA_STATUS_SUCCESS,
-      "vaExportSurfaceHandle (WRITE_ONLY) failed: ",
-      vaErrorStr(sts));
+      VA_EXPORT_SURFACE_WRITE_ONLY);  // write for encoding (vs. READ_ONLY for decoding)
+  const VADRMPRIMESurfaceDescriptor& desc = dma_buf.desc();
   TORCH_CHECK(desc.num_objects == 1, "Expected 1 DMA-BUF object, got ", desc.num_objects);
   // NV12 export layouts seen on Intel iHD/i915:
   //   A: 1 layer × 2 planes (Y, UV).   B: 2 layers × 1 plane (Y; UV) — used by BMG.
@@ -911,25 +854,7 @@ UniqueAVFrame XpuDeviceInterface::convert_tensor_to_av_frame_for_encoding_with_s
       "Unsupported NV12 export layout: num_layers=", desc.num_layers,
       " layers[0].num_planes=", desc.layers[0].num_planes);
 
-  ze_external_memory_import_fd_t import_fd_desc{};
-  import_fd_desc.stype = ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMPORT_FD;
-  import_fd_desc.flags = ZE_EXTERNAL_MEMORY_TYPE_FLAG_DMA_BUF;
-  import_fd_desc.fd    = desc.objects[0].fd;
-
-  ze_device_mem_alloc_desc_t alloc_desc{};
-  alloc_desc.stype = ZE_STRUCTURE_TYPE_DEVICE_MEM_ALLOC_DESC;
-  alloc_desc.pNext = &import_fd_desc;
-  void* usm_ptr = nullptr;
-  ze_result_t res = zeMemAllocDevice(
-      ze_context_, &alloc_desc, desc.objects[0].size, 0, ze_device_, &usm_ptr);
-
-  if (res != ZE_RESULT_SUCCESS) {
-    close(desc.objects[0].fd);
-    TORCH_CHECK(
-        false,
-        "zeMemAllocDevice failed importing encode surface fd=",
-        desc.objects[0].fd);
-   }
+  void* usm_ptr = dma_buf.import_to_l0(ze_context_, ze_device_, l0_owns_fd_);
 
   // Extract Y and UV plane pointers and pitches for both layouts
   uint8_t* y_ptr;
@@ -966,9 +891,6 @@ UniqueAVFrame XpuDeviceInterface::convert_tensor_to_av_frame_for_encoding_with_s
       codec_context->colorspace);
 
   zeMemFree(ze_context_, usm_ptr);
-  if (!l0_owns_fd_) {
-    close(desc.objects[0].fd);
-  }
 
   vaFrame->colorspace  = codec_context->colorspace;
   vaFrame->color_range = codec_context->color_range;

@@ -7,7 +7,6 @@ requires = [
 ]
 build-backend = "scikit_build_core.build"
 
-
 [project]
 name = "torchcodec-xpu"
 description = "Intel extension for torchcodec"

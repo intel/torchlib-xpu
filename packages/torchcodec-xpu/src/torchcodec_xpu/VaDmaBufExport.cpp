@@ -70,6 +70,22 @@ void* VaDmaBufExport::import_to_l0(
     close(fd);
   }
   desc_.objects[index].fd = -1;
+
+  // Work around a compute-runtime race: an import gets its allocation id
+  // before the driver publishes it, so a residency scan for a kernel submitted
+  // on another thread in between can skip the import for good. Making it
+  // resident here binds it by pointer, independent of the scan. No
+  // zeContextEvictMemory() is needed: the Level Zero spec says memory is
+  // implicitly evicted when freed.
+  res = zeContextMakeMemoryResident(
+      ze_context, ze_device, usm_ptr, desc_.objects[index].size);
+  if (res != ZE_RESULT_SUCCESS) {
+    zeMemFree(ze_context, usm_ptr);
+    TORCH_CHECK(
+        false,
+        "zeContextMakeMemoryResident failed for imported DMA-BUF object ",
+        index, ", error=", static_cast<int>(res));
+  }
   return usm_ptr;
 }
 

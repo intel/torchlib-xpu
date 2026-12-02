@@ -584,31 +584,14 @@ void XpuDeviceInterface::convert_av_frame_to_frame_output_with_filter_graph(
 
   TORCH_CHECK_EQ(filteredAVFrame->format, AV_PIX_FMT_VAAPI);
 
-  // Running a PyTorch kernel directly on the imported dma-buf memory while
-  // other decoder threads import/free surfaces on the same Level Zero context
-  // leads to UR_RESULT_ERROR_DEVICE_LOST, then OUT_OF_RESOURCES (observed with
-  // concurrent decoders; a plain SYCL memcpy of the same memory, or the SYCL
-  // color conversion path, is not affected). So stage the surface into a
-  // PyTorch-owned buffer, release the import, then drop the alpha channel
-  // from the staged copy.
-  torch::stable::Tensor rgbx = torch::stable::empty(
-      {filteredAVFrame->height, filteredAVFrame->width, 4},
-      kStableUInt8,
-      std::nullopt,
-      device_);
-  {
-    torch::stable::Tensor imported = AVFrameToTensor(filteredAVFrame);
-    // Wait for this copy only: the deleter of imported frees the Level Zero
-    // import and releases the frame back to the filter graph pool.
-    c10::xpu::getCurrentXPUStream(device_.index())
-        .queue()
-        .memcpy(
-            rgbx.data_ptr(),
-            imported.data_ptr(),
-            static_cast<size_t>(rgbx.numel()))
-        .wait();
-  }
-  torch::stable::copy_(dst, torch::stable::narrow(rgbx, 2, 0, 3));
+  torch::stable::Tensor dst_rgb4 = AVFrameToTensor(filteredAVFrame);
+  torch::stable::copy_(dst, torch::stable::narrow(dst_rgb4, 2, 0, 3));
+  // The copy above is enqueued asynchronously and reads from dst_rgb4, which
+  // wraps the imported VAAPI surface of filteredAVFrame. When dst_rgb4 goes out
+  // of scope its deleter frees the imported memory (zeMemFree) and releases
+  // the frame back to the filter graph pool, where it can be reused. Wait for
+  // the copy to complete before that happens.
+  c10::xpu::getCurrentXPUStream(device_.index()).synchronize();
 }
 
 bool XpuDeviceInterface::convert_av_frame_to_frame_output_with_sycl(

@@ -394,7 +394,8 @@ jobs:
           # On dg2 see: https://github.com/intel/media-driver/issues/1954
           known_failures="${known_failures} and not test_get_frame_at_av1[xpu]"
         fi
-        pytest -rsf --capture=no -k "${known_failures}" test/
+        # Overriding default pytest options to allow slow tests
+        pytest -rsf --override-ini="addopts=-v" --capture=no -k "${known_failures}" test/
 
   test-fbgemm:
     needs: [ build, identify-changes ]

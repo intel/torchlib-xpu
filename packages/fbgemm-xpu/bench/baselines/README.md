@@ -3,7 +3,8 @@
 Committed performance baselines for the fbgemm-xpu benchmarks:
 
 - [Jagged operators](#jagged-operators), timed by `jagged-sweep`;
-- [TBE training lookups](#tbe-training-lookups), timed by `tbe-training`.
+- [TBE training lookups](#tbe-training-lookups), timed by `tbe-training`;
+- [Sparse operators](#sparse-operators), timed by `sparse-sweep`.
 
 Each CSV is a plain table, so GitHub renders it. The command, date, device,
 driver, versions and benchmark definition of the run that produced it are in
@@ -346,3 +347,164 @@ still use L.
 
 For the same reason, the upstream TBE training tests
 (`fbgemm_gpu/test/tbe/training/`) do not run on XPU.
+
+## Sparse operators
+
+Committed performance baselines for the XPU sparse operators, forward only,
+at the workloads of upstream FBGEMM's `fbgemm_gpu/bench/sparse_ops_benchmark.py`
+(v1.10.0):
+
+- `asynchronous_complete_cumsum`
+- `expand_into_jagged_permute`
+- `permute_1D_sparse_data` and `permute_2D_sparse_data`
+- `block_bucketize_sparse_features`
+- `reorder_batched_ad_lengths` and `reorder_batched_ad_indices`
+- `jagged_index_select_2d_forward`
+
+| Hardware | Timings | Run notes |
+| --- | --- | --- |
+| Intel® Arc™ Pro B60 Graphics (BMG) | [bmg-b60/sparse_ops.csv](bmg-b60/sparse_ops.csv) | [bmg-b60/sparse_ops.md](bmg-b60/sparse_ops.md) |
+
+### Reproduce
+
+From the root of the repository:
+
+```
+uv pip install -e "packages/fbgemm-xpu[test]" \
+  --index https://download.pytorch.org/whl/xpu
+ZE_AFFINITY_MASK=0 python -m fbgemm_xpu.bench.sparse_sweep \
+  --output sparse_ops.csv
+```
+
+The advice for the jagged sweep applies: run on an idle machine, pin one
+device with `ZE_AFFINITY_MASK=0`, and in a container with a CPU limit set
+`OMP_NUM_THREADS` to that limit. The benchmark writes `sparse_ops.csv` with
+the timings and `sparse_ops.md` with the run notes, in the same format as
+the other two. Select operators with `--families`. The largest case,
+`reorder_batched_ad_indices` with int64 values, writes a 6.6 GB output; with
+the previous iteration's output still alive while timing, its tensors take
+about 13.4 GB of device memory, and the CPU check about as much host memory.
+These are sums of tensor sizes, not measured peaks.
+
+The script is a module of this package rather than a patch to upstream's
+`sparse_ops_benchmark.py`, so it does not need re-anchoring when the FBGEMM
+pin moves. The workloads follow that script's case of the same name; when the
+pin moves, compare them with the new upstream defaults.
+
+The BMG baseline was recorded on one B60 in a Kubernetes pod limited to 4
+CPUs and 32 GiB of memory, with `OMP_NUM_THREADS=4`. Three more runs with
+the same timing code on the same pod agreed with it within the noise given
+under Reading the numbers below.
+
+### What the sweep measures
+
+- **Workloads:** each family is the operator call of one upstream case, at
+  that case's default shape. `reorder_batched_ad_indices_skew` is upstream's
+  `reorder_batched_ad_indices_skew_bench`, new in v1.10.0. The `workloads`
+  row of the run notes lists every parameter. The departures from upstream
+  are:
+  - `permute_2d_sparse_data` uses `batch_size` 32 instead of 128. Upstream's
+    default needs about 32 GB of device memory with weights, more than a B60
+    has.
+  - `block_bucketize_sparse_features` clamps each drawn length at 0.
+    Upstream draws them from a normal around 1 at its default shape, and its
+    negative lengths make FBGEMM's CPU kernel write out of bounds.
+  - Upstream's `device` case is split into two families:
+    `expand_into_jagged_permute`, which it times, and
+    `asynchronous_complete_cumsum` of its lengths, which it computes on CPU
+    and which is timed here on XPU.
+  - `jagged_index_select_2d` calls `jagged_index_select_2d_forward` with the
+    offsets the `jagged_index_select` autograd function computes, instead of
+    that function: its backward has no XPU implementation.
+- **Variants:** a variant that is not a dtype is a suffix of the family name:
+  `_weighted` (permute), `_sequence` and `_uneven` (block_bucketize, the
+  latter with `block_bucketize_pos`). The value and index dtypes have their
+  own columns. Shape columns that do not apply to a family are empty.
+- **Correctness first:** each row's inputs are built on CPU, seeded with
+  `--seed`, and copied to XPU. The operator runs on both, and every output is
+  compared with `torch.testing.assert_close` before anything is timed:
+  integer outputs must be equal, and float outputs, which these operators
+  only move, are compared at the default tolerances. If any row mismatches,
+  the run fails and no CSV is written.
+- **Timing:** the same as the jagged sweep, with the same helper, described
+  there. Every row is timed through XPU events; there is no wall-clock path.
+
+#### Bandwidth
+
+`gb_per_s` is effective bandwidth, the logical bytes read plus written by one
+call divided by its time. Every family except one counts every tensor
+argument and every tensor output, which is how the upstream permute and
+`expand_into_jagged_permute` cases count. Upstream's block_bucketize case
+counts within 1% of that: it leaves out `block_sizes`, and counts the
+`block_bucketize_pos` tensors even when it does not pass them. A broadcast
+input is counted once. `jagged_index_select_2d` counts the indices, both
+offsets and twice the output, as it reads only the selected rows.
+
+#### Reading the numbers
+
+- Over four runs on one B60, a row's time varied by a median of 0.15%, a
+  95th percentile of 1.9% and at most 3.0%. The 3.0% is the only row under
+  60 µs, `asynchronous_complete_cumsum` at about 9 µs, where it is 0.26 µs.
+  The permute rows, which include a host round trip, varied by up to 1.9%,
+  and the other rows of 60 µs or more by at most 0.3%. Treat changes smaller
+  than that as noise.
+- `asynchronous_complete_cumsum` (the `device` lengths) moves 20 KB in about
+  9 µs and is latency-bound: use it to catch kernel latency regressions, not
+  bandwidth ones. `reorder_batched_ad_indices_skew` moves 7.5 MB in about
+  400 µs. Upstream built that case to expose load imbalance, as a couple of
+  its segments hold almost all the indices, so its GB/s reflects the
+  imbalance rather than memory bandwidth.
+- The `permute_1d_sparse_data` and `permute_2d_sparse_data` rows include a
+  host round trip. Like upstream, they pass no `permuted_lengths_sum`, so the
+  operator reads the output size back to the host inside the timed call. The
+  run logs `the GPU may have waited for the host` for these rows only.
+  Callers that pass the sum avoid the wait, so these rows overstate their
+  kernel time, more so at small shapes. The baseline does not separate the
+  wait from the kernel time, so it does not say why `permute_1d_sparse_data`
+  reports 56 GB/s against 150 GB/s for `permute_2d_sparse_data`.
+- `block_bucketize_sparse_features` is far from bandwidth-bound: on a B60
+  it takes 72 to 133 ms for 300,000 indices (under 1 GB/s), against 56 to
+  453 GB/s for the other rows of more than 10 MB. That is the kernel's own
+  cost at this shape, not a host wait: the timing helper logs none for these
+  rows. The shape is 299,008 lengths over 2,048 features, and it is not
+  uniform: at seed 0, half the lengths are 0, the rest are 1 to 5, and the
+  last one is 95,130, as the generator, like upstream's, gives it the
+  indices the draws leave over.
+- `reorder_batched_ad_indices` with int64 values reports about 450 GB/s on a
+  B60, above the roughly 400 GB/s a large `copy_` reaches with this helper
+  (see the jagged sweep's Reading the numbers). Its values lie in [0, 100),
+  so their upper bytes are zero, and BMG compresses memory traffic: the int64
+  rows move twice the bytes of the float32 rows in only 10% more time. Read
+  their GB/s as inflated by compression, not as near-peak bandwidth.
+- `total_lengths` is the number of jagged elements the lengths describe: for
+  the reorder families, after broadcasting to the ads. For
+  `jagged_index_select_2d` it is the rows selected, 808,126 of the input's
+  1,019,729.
+
+### Not benchmarked on XPU
+
+Upstream cases with no XPU implementation:
+
+| Case | Reason |
+| --- | --- |
+| `batch_reuse_index_select_device` | `index_select_dim0` has no XPU implementation |
+| `group_index_select_2d_bench` | `group_index_select_dim0` has no XPU implementation |
+| `index_select_bench` | `batch_index_select_dim0` has no XPU implementation |
+| `reorder_batched_sequence_embeddings_bench` | `reorder_batched_sequence_embeddings` has no XPU implementation |
+| `cat_reorder_batched_ad_indices_bench` | `cat_reorder_batched_ad_indices` has no XPU implementation |
+| `pack_segments_bench` | `pack_segments` has no XPU implementation |
+
+XPU sparse operators with no upstream case, for which no case was added:
+
+| Operator | Reason |
+| --- | --- |
+| `asynchronous_inclusive_cumsum` | no upstream case; not on a hot path of the DLRM v3 XPU workload |
+| `asynchronous_exclusive_cumsum` | no upstream case in isolation; not on a hot path of the DLRM v3 XPU workload |
+| `invert_permute` | no upstream case; not on a hot path of the DLRM v3 XPU workload |
+| `populate_bucketized_permute` | no upstream case; not on a hot path of the DLRM v3 XPU workload |
+| `block_bucketize_sparse_features_inference` | no upstream case; not on a hot path of the DLRM v3 XPU workload |
+| `get_infos_metadata` | no upstream case; not on a hot path of the DLRM v3 XPU workload |
+| `permute_2D_sparse_preallocated_out` | no upstream case; `permute_2D_sparse_data`, which is timed, runs its kernel without preallocated outputs |
+
+The same lists are `SKIPPED` in
+[`sparse_sweep.py`](../../src/fbgemm_xpu/bench/sparse_sweep.py).

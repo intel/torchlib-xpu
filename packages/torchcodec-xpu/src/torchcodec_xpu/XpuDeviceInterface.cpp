@@ -546,7 +546,6 @@ void XpuDeviceInterface::convert_av_frame_to_frame_output_with_filter_graph(
   // Actual output color format will be set via filter options
   filtersConfig.output_format = AV_PIX_FMT_VAAPI;
   filtersConfig.time_base = time_base_;
-  filtersConfig.hw_frames_ctx.reset(av_buffer_ref(av_frame.hw_frames_ctx));
 
   std::stringstream filters;
   filters << "scale_vaapi=" << frameDims.width << ":" << frameDims.height;
@@ -556,9 +555,19 @@ void XpuDeviceInterface::convert_av_frame_to_frame_output_with_filter_graph(
 
   filtersConfig.filtergraph_str = filters.str();
 
-  if (!filter_graph_ || prev_filters_config_ != filtersConfig) {
+  TORCH_CHECK(av_frame.hw_frames_ctx, "Filter hardware frames context is not initialized");
+
+  const bool same_context =
+      filter_hw_frames_ctx_ && filter_hw_frames_ctx_->buffer == av_frame.hw_frames_ctx->buffer;
+
+  if (!filter_graph_ || !same_context || prev_filters_config_ != filtersConfig ||
+      (prev_filters_config_.input_aspect_ratio.num != filtersConfig.input_aspect_ratio.num ||
+       prev_filters_config_.input_aspect_ratio.den != filtersConfig.input_aspect_ratio.den)) {
+    filtersConfig.hw_frames_ctx.reset(av_buffer_ref(av_frame.hw_frames_ctx));
+    TORCH_CHECK(filtersConfig.hw_frames_ctx, "Failed to set hardware frames context");
     filter_graph_ =
         std::make_unique<FilterGraph>(filtersConfig, video_stream_options_);
+    filter_hw_frames_ctx_ = std::move(filtersConfig.hw_frames_ctx);
     prev_filters_config_ = std::move(filtersConfig);
   }
 

@@ -66,6 +66,7 @@ SKIPPED: dict[str, str] = {
     "populate_bucketized_permute": "no upstream case; not on a hot path of the DLRM v3 XPU workload",
     "block_bucketize_sparse_features_inference": "no upstream case; not on a hot path of the DLRM v3 XPU workload",
     "get_infos_metadata": "no upstream case; not on a hot path of the DLRM v3 XPU workload",
+    "permute_2D_sparse_preallocated_out": "no upstream case; permute_2D_sparse_data, which is timed, runs its kernel without preallocated outputs",
 }
 
 
@@ -89,8 +90,9 @@ def _tensors(value: Any) -> list[torch.Tensor]:
 
 
 def _all_bytes(args: tuple, out: Any) -> int:
-    # Every tensor read plus every tensor written, as the upstream permute,
-    # expand_into_jagged_permute and block_bucketize cases count them.
+    # Every tensor read plus every tensor written, as the upstream permute and
+    # expand_into_jagged_permute cases count them. Upstream's block_bucketize
+    # case leaves out block_sizes and always counts block_bucketize_pos.
     return sum(nbytes(t) for t in _tensors(args) + _tensors(out))
 
 

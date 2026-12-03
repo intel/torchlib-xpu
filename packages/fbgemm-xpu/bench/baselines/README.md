@@ -415,7 +415,11 @@ under Reading the numbers below.
     and which is timed here on XPU.
   - `jagged_index_select_2d` calls `jagged_index_select_2d_forward` with the
     offsets the `jagged_index_select` autograd function computes, instead of
-    that function: its backward has no XPU implementation.
+    that function, to time the kernel alone. The function's forward runs on
+    XPU, but each call also runs an `index_select` and two cumsums and reads
+    the output size back to the host. Its backward needs
+    `jagged_index_add_2d_forward`, which has no XPU implementation, so there
+    is no backward row.
 - **Variants:** a variant that is not a dtype is a suffix of the family name:
   `_weighted` (permute), `_sequence` and `_uneven` (block_bucketize, the
   latter with `block_bucketize_pos`). The value and index dtypes have their

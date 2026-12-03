@@ -348,11 +348,15 @@ def _reorder_indices_skew(p: dict[str, Any]) -> tuple[tuple, dict[str, Any]]:
 
 
 def _jagged_index_select_2d(p: dict[str, Any]) -> tuple[tuple, dict[str, Any]]:
-    # Upstream's case drives the jagged_index_select autograd function, whose
-    # backward has no XPU implementation; its forward operator is called here
+    # Upstream's case drives the jagged_index_select autograd function. Its
+    # forward runs on XPU, but each call also computes the offsets (an
+    # index_select and two cumsums) and reads the output size back to the
+    # host. To time the kernel alone, its forward operator is called here
     # with the offsets that function computes (JaggedIndexSelect2dOp):
     # Tensor.cumsum of the input lengths and of the selected lengths, which
-    # is int64 whatever the index dtype.
+    # is int64 whatever the index dtype. Its backward needs
+    # jagged_index_add_2d_forward, which has no XPU implementation, so there
+    # is no backward row.
     index_t, rows, batch_size = (
         p["index_dtype"],
         p["num_jagged_tensor_rows"],

@@ -385,10 +385,17 @@ torch::stable::Tensor XpuDeviceInterface::AVFrameToTensor(
     const UniqueAVFrame& frame) {
   TORCH_CHECK_EQ(frame->format, AV_PIX_FMT_VAAPI);
 
-  xpu::VaDmaBufExport dma_buf(
-      getVaDisplayFromAV(frame.get()),
-      (VASurfaceID)(uintptr_t)frame->data[3],
-      VA_EXPORT_SURFACE_READ_ONLY);
+  VADisplay va_display = getVaDisplayFromAV(frame.get());
+  VASurfaceID surface_id = (VASurfaceID)(uintptr_t)frame->data[3];
+
+  // The VAAPI filter (scale_vaapi) only submits the work: the surface may still
+  // be written by the media engine. Wait for it before the GPU reads the
+  // exported memory (same as FFmpeg does in vaapi_map_to_drm_esh).
+  VAStatus sts = vaSyncSurface(va_display, surface_id);
+  TORCH_CHECK(
+      sts == VA_STATUS_SUCCESS, "vaSyncSurface failed: ", vaErrorStr(sts));
+
+  xpu::VaDmaBufExport dma_buf(va_display, surface_id, VA_EXPORT_SURFACE_READ_ONLY);
   const VADRMPRIMESurfaceDescriptor& desc = dma_buf.desc();
 
   TORCH_CHECK(desc.num_objects == 1, "Expected 1 fd, got ", desc.num_objects);

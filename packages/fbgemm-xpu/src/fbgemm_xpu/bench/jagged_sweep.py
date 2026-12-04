@@ -26,12 +26,9 @@ import torch
 
 from fbgemm_xpu.bench.bench_utils import benchmark_torch_function
 from fbgemm_xpu.bench.run_notes import notes_markdown, notes_path, run_metadata
+from fbgemm_xpu.bench.tensors import nbytes as _nbytes
 
 _MODULE = "fbgemm_xpu.bench.jagged_sweep"
-
-
-def _nbytes(t: torch.Tensor) -> int:
-    return t.numel() * t.element_size()
 
 
 @dataclass

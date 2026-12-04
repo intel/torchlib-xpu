@@ -194,6 +194,22 @@ python -m fbgemm_xpu.bench.tbe_training --smoke \
   packages/fbgemm-xpu/bench/tbe/configs/{small,medium,large,skewed}.json --output tbe_training_smoke.csv
 ```
 
+### Sparse operators
+
+The sparse operators are benchmarked with the `sparse-sweep` benchmark shipped in `fbgemm_xpu.bench`. It times, forward only, the XPU sparse operators that a case of upstream FBGEMM's `fbgemm_gpu/bench/sparse_ops_benchmark.py` drives, at that case's workload, after checking every output against FBGEMM's CPU kernel. Run it on a single device with:
+
+```
+ZE_AFFINITY_MASK=0 python -m fbgemm_xpu.bench.sparse_sweep --output sparse_ops.csv
+```
+
+It can be narrowed with `--families` (`asynchronous_complete_cumsum_2d`, `expand_into_jagged_permute`, `asynchronous_complete_cumsum`, `permute_1d_sparse_data`, `permute_2d_sparse_data`, `block_bucketize_sparse_features`, `reorder_batched_ad_lengths`, `reorder_batched_ad_indices`, `reorder_batched_ad_indices_skew`, `jagged_index_select_2d`) and `--iters`. The `--smoke` flag selects tiny shapes and few iterations, so its timings are not meaningful:
+
+```
+python -m fbgemm_xpu.bench.sparse_sweep --smoke --output sparse_sweep_smoke.csv
+```
+
+See the [baselines README](packages/fbgemm-xpu/bench/baselines/README.md) for the workloads, how bandwidth is computed, the upstream cases and XPU operators not benchmarked and the committed results.
+
 ## Tips
 
 ### oneAPI compatibility

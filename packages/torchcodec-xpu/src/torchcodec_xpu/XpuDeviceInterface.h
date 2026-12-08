@@ -22,10 +22,15 @@ class XpuDeviceInterface : public DeviceInterface {
 
   void initialize(const SharedAVCodecContext& codec_context) override;
 
+  using DeviceInterface::initialize_video_decoding;
   void initialize_video_decoding(
-      const AVStream* av_stream,
-      const UniqueDecodingAVFormatContext& av_format_ctx,
+      const CodecParameters& codec_parameters,
       const VideoStreamOptions& video_stream_options) override;
+
+  void initialize_color_conversion(
+      const VideoStreamOptions& video_stream_options,
+      const std::vector<std::unique_ptr<Transform>>& transforms,
+      const std::optional<FrameDims>& resized_output_dims) override;
 
   std::string get_details() override;
 
@@ -58,7 +63,9 @@ class XpuDeviceInterface : public DeviceInterface {
   std::unique_ptr<DeviceInterface> cpu_interface_;
 
   VideoStreamOptions video_stream_options_;
-  AVRational time_base_;
+  // Set by initialize_video_decoding() based on the codec parameters.
+  // Keep default for the color conversion only mode.
+  AVRational time_base_ = {1, AV_TIME_BASE};
   bool has_fp64_;
   bool has_decoded_frame_ = false;
   bool using_cpu_fallback_ = false;

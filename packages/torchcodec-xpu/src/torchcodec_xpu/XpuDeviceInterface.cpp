@@ -325,22 +325,24 @@ void XpuDeviceInterface::initialize(const SharedAVCodecContext& codec_context) {
 }
 
 void XpuDeviceInterface::initialize_video_decoding(
-    const AVStream* av_stream,
-    const UniqueDecodingAVFormatContext& av_format_ctx,
-    const VideoStreamOptions& video_stream_options) {
-  TORCH_CHECK(av_stream != nullptr, "av_stream is null");
-  time_base_ = av_stream->time_base;
-  video_stream_options_ = video_stream_options;
+    const CodecParameters& codec_parameters,
+    [[maybe_unused]] const VideoStreamOptions& video_stream_options) {
+  time_base_ = codec_parameters.time_base;
 
   if (xpu::cpu_fallback()) {
     ensure_cpu_interface();
-    cpu_interface_->initialize_video(
-        av_stream,
-        av_format_ctx,
-        VideoStreamOptions(),
-        /*transforms=*/{},
-        /*resized_output_dims=*/std::nullopt);
+    cpu_interface_->initialize_video_decoding(
+        codec_parameters, VideoStreamOptions());
+    cpu_interface_->initialize_color_conversion(
+        VideoStreamOptions(), {}, std::nullopt);
   }
+}
+
+void XpuDeviceInterface::initialize_color_conversion(
+    const VideoStreamOptions& video_stream_options,
+    [[maybe_unused]] const std::vector<std::unique_ptr<Transform>>& transforms,
+    [[maybe_unused]] const std::optional<FrameDims>& resized_output_dims) {
+  video_stream_options_ = video_stream_options;
 }
 
 std::string XpuDeviceInterface::get_details() {

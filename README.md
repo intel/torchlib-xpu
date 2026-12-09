@@ -11,6 +11,7 @@ This project contains a set of plugins for PyTorch* ecosystem libraries which en
 At the moment project provides plugins for the following frameworks:
 
 * Intel® XPU plugin for [TorchCodec]
+* Intel® XPU plugin for [FBGEMM]
 
 ## Plugins
 
@@ -27,12 +28,30 @@ decoder = torchcodec.decoders.VideoDecoder(
     "input.mp4", device="xpu:0")
 ```
 
+### Intel® XPU plugin for FBGEMM
+
+[FBGEMM] is a low-precision, high-performance matrix-matrix multiplications and convolution library for server-side inference. Intel® XPU plugin for [FBGEMM] provides SYCL implementations of selected FBGEMM operators on the `xpu` device, registered under the `torch.ops.fbgemm` namespace, primarily for DLRM v3 workloads. Load it in your script and use tensors on an XPU device:
+
+```
+import torch
+import fbgemm_xpu
+```
+
+See `packages/fbgemm-xpu/README.md` for the supported operators, version compatibility and limitations.
+
 ## Installation
 
 Pre-built release wheels are available at [PyPI](https://pypi.org/project/torchlib-xpu). Installation requires PyTorch with enabled XPU support which can be fetched from https://download.pytorch.org/whl/xpu:
 
 ```
 pip install torchlib-xpu \
+  --extra-index-url https://download.pytorch.org/whl/xpu
+```
+
+`torchlib-xpu` installs the Intel® XPU plugin for [TorchCodec] only. Install the Intel® XPU plugin for [FBGEMM] separately:
+
+```
+pip install fbgemm-xpu \
   --extra-index-url https://download.pytorch.org/whl/xpu
 ```
 
@@ -84,8 +103,16 @@ uv venv && uv pip install -e . \
   --index https://download.pytorch.org/whl/xpu -vv
 ```
 
+The command above builds the TorchCodec plugin. To build the FBGEMM plugin, which does not require FFmpeg, install it explicitly:
+
+```
+uv pip install -e packages/fbgemm-xpu \
+  --index https://download.pytorch.org/whl/xpu -vv
+```
+
 [Getting Started on Intel GPU]: https://docs.pytorch.org/docs/stable/notes/get_start_xpu.html
 [TorchCodec]: https://github.com/meta-pytorch/torchcodec
+[FBGEMM]: https://github.com/pytorch/FBGEMM
 [uv]: https://github.com/astral-sh/uv
 
 [2026.1]: https://www.intel.com/content/www/us/en/developer/articles/tool/pytorch-prerequisites-for-intel-gpu/2-15.html

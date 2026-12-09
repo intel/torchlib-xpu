@@ -8,7 +8,7 @@ license = { file = "LICENSE" }
 authors = [
     { name = "Dmitry Rogozhkin", email = "dmitry.v.rogozhkin@intel.com" },
 ]
-dependencies = [ "torchcodec-xpu" ]
+dependencies = [ "torchcodec-xpu", "fbgemm-xpu" ]
 
 [project.optional-dependencies]
 test = [
@@ -30,6 +30,7 @@ package = true  # set root project as a buildable package
 # 'workspace = true' indicates that project will be provided by the workspace
 # rather than fetched from PyPI
 torchcodec-xpu = { workspace = true }
+fbgemm-xpu = { workspace = true }
 
 [tool.uv.workspace]
 members = [ "packages/*" ]

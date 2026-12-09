@@ -48,12 +48,7 @@ pip install torchlib-xpu \
   --extra-index-url https://download.pytorch.org/whl/xpu
 ```
 
-`torchlib-xpu` installs the Intel® XPU plugin for [TorchCodec] only. Install the Intel® XPU plugin for [FBGEMM] separately:
-
-```
-pip install fbgemm-xpu \
-  --extra-index-url https://download.pytorch.org/whl/xpu
-```
+`torchlib-xpu` version 0.6.0 and earlier install the Intel® XPU plugin for [TorchCodec] only.
 
 ## Build from sources
 
@@ -103,9 +98,13 @@ uv venv && uv pip install -e . \
   --index https://download.pytorch.org/whl/xpu -vv
 ```
 
-The command above builds the TorchCodec plugin. To build the FBGEMM plugin, which does not require FFmpeg, install it explicitly:
-
+The command above builds all the projects in this repository which are set as dependencies of the root project. To build only specific project, execute:
 ```
+# To build TorchCodec XPU plugin:
+uv pip install -e packages/torchcodec-xpu \
+  --index https://download.pytorch.org/whl/xpu -vv
+
+# To build FBGEMM XPU plugin:
 uv pip install -e packages/fbgemm-xpu \
   --index https://download.pytorch.org/whl/xpu -vv
 ```

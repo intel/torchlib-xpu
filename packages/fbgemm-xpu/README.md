@@ -73,7 +73,7 @@ operators, registered under the `torch.ops.fbgemm` namespace.
 The following operators are also implemented. Some are documented on FBGEMM's
 jagged tensor operators page; the rest are internal variants, helpers, and
 utility operators. You can find their exact signatures in
-`src/fbgemm_xpu/ops_registry.cpp`:
+`src/fbgemm_xpu/ops_registry.cpp` source file of Intel XPU Plugin for FBGEMM:
 
 - `asynchronous_exclusive_cumsum`
 - `asynchronous_inclusive_cumsum`
@@ -146,11 +146,7 @@ The lookup operators do not currently support:
 
 FBGEMM 1.10 adds `ComputeDevice.XPU` to the high-level training frontend, but
 `SplitTableBatchedEmbeddingBagsCodegen` still takes its device from
-`torch.cuda.current_device()` unless `device=` is given, and the upstream
-high-level TBE tests do not exercise these lookup operators on XPU. Instead, CI
-runs `test_lookup_ops.py`, which calls the
-supported `torch.ops.fbgemm` methods directly on XPU. The separately patched
-upstream FBGEMM tests cover the existing non-lookup operators.
+`torch.cuda.current_device()` unless `device=` is given.
 
 `bounds_check_indices` implements version 1 only, with the `FATAL`, `WARNING`
 and `IGNORE` modes. Version 2, `prefetch_pipeline=True` and the

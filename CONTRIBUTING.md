@@ -122,6 +122,8 @@ git am $FBGEMM_XPU_PATH/patches/0001-Add-XPU-support-to-fbgemm-tests.patch
 
 The patch file can be reviewed [here](packages/fbgemm-xpu/patches/0001-Add-XPU-support-to-fbgemm-tests.patch). It changes only `fbgemm_gpu/test/`, and CI enforces this.
 
+The upstream high-level TBE tests do not exercise the lookup operators on XPU. Instead, CI runs `test_lookup_ops.py`, which calls the supported `torch.ops.fbgemm` methods directly on XPU. The patched upstream tests cover the existing non-lookup operators.
+
 Only the operators implemented by the plugin are covered, so run the test files individually instead of the whole `fbgemm_gpu/test/` directory:
 
 ```

@@ -115,30 +115,7 @@ pip install fbgemm-xpu \
 
 ## Benchmarks
 
-The jagged operators `jagged_to_padded_dense`, `jagged_2d_to_dense`,
-`dense_to_jagged` and `jagged_dense_elementwise_add_jagged_output` are
-benchmarked, forward and backward, with `python -m fbgemm_xpu.bench.jagged_sweep`.
-The upstream FBGEMM jagged tensor benchmark is also patched for XPU.
-
-The TBE training lookups, `dense_embedding_codegen_lookup_function` and
-`split_embedding_codegen_lookup_rowwise_adagrad_function_pt2`, are benchmarked
-forward and backward on the no-bag, unweighted path with
-`python -m fbgemm_xpu.bench.tbe_training`. It loads its workload shapes from
-the `TBEDataConfig` files in `bench/tbe/configs`, and calls
-the operators directly, so it measures the operators rather than
-`SplitTableBatchedEmbeddingBagsCodegen`.
-
-The sparse operators `asynchronous_complete_cumsum`,
-`expand_into_jagged_permute`, `permute_1D_sparse_data`,
-`permute_2D_sparse_data`, `block_bucketize_sparse_features`,
-`reorder_batched_ad_lengths`, `reorder_batched_ad_indices` and
-`jagged_index_select_2d_forward` are benchmarked, forward only, with
-`python -m fbgemm_xpu.bench.sparse_sweep`, at the workloads of the cases of
-upstream FBGEMM's `sparse_ops_benchmark.py`.
-
-The baselines README (`bench/baselines/README.md`) covers how to reproduce the
-results, what each benchmark measures and the committed baselines. See also
-`CONTRIBUTING.md`.
+See `BENCHMARKS.md` for the benchmarks, how to run them and the committed baselines.
 
 ## Environment variables
 

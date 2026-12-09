@@ -59,7 +59,7 @@ operators, registered under the `torch.ops.fbgemm` namespace.
 The following operators are also implemented. Some are documented on FBGEMM's
 jagged tensor operators page; the rest are internal variants, helpers, and
 utility operators. You can find their exact signatures in
-[ops_registry.cpp](src/fbgemm_xpu/ops_registry.cpp):
+`src/fbgemm_xpu/ops_registry.cpp`:
 
 - `asynchronous_exclusive_cumsum`
 - `asynchronous_inclusive_cumsum`
@@ -144,7 +144,7 @@ The TBE training lookups, `dense_embedding_codegen_lookup_function` and
 `split_embedding_codegen_lookup_rowwise_adagrad_function_pt2`, are benchmarked
 forward and backward on the no-bag, unweighted path with
 `python -m fbgemm_xpu.bench.tbe_training`. It loads its workload shapes from
-the `TBEDataConfig` files in [bench/tbe/configs](bench/tbe/configs), and calls
+the `TBEDataConfig` files in `bench/tbe/configs`, and calls
 the operators directly, so it measures the operators rather than
 `SplitTableBatchedEmbeddingBagsCodegen`.
 
@@ -156,9 +156,9 @@ The sparse operators `asynchronous_complete_cumsum`,
 `python -m fbgemm_xpu.bench.sparse_sweep`, at the workloads of the cases of
 upstream FBGEMM's `sparse_ops_benchmark.py`.
 
-The [baselines README](bench/baselines/README.md) covers how to reproduce the
+The baselines README (`bench/baselines/README.md`) covers how to reproduce the
 results, what each benchmark measures and the committed baselines. See also
-[CONTRIBUTING.md](../../CONTRIBUTING.md).
+`CONTRIBUTING.md`.
 
 ## Environment variables
 
@@ -191,7 +191,7 @@ FBGEMM 1.10 adds `ComputeDevice.XPU` to the high-level training frontend, but
 `SplitTableBatchedEmbeddingBagsCodegen` still takes its device from
 `torch.cuda.current_device()` unless `device=` is given, and the upstream
 high-level TBE tests do not exercise these lookup operators on XPU. Instead, CI
-runs [`test_lookup_ops.py`](tests/test_lookup_ops.py), which calls the
+runs `test_lookup_ops.py`, which calls the
 supported `torch.ops.fbgemm` methods directly on XPU. The separately patched
 upstream FBGEMM tests cover the existing non-lookup operators.
 

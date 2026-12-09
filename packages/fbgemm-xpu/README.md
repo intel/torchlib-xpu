@@ -12,6 +12,20 @@ import torch
 import fbgemm_xpu
 ```
 
+## FBGEMM CPU version compatibility
+
+Each `fbgemm-xpu` release is built and tested against exactly one FBGEMM (CPU)
+release and one PyTorch release. Other combinations are not supported.
+
+| `fbgemm-xpu` | `fbgemm-gpu-cpu` (FBGEMM) | PyTorch (XPU build) |
+| ------------ | ------------------------- | ------------------- |
+| 0.10.0       | `==1.10.0`                | `~=2.15.0`          |
+
+These pins are declared in `pyproject.toml`, so installing `fbgemm-xpu`
+pulls in the matching `fbgemm-gpu-cpu` automatically. Install PyTorch from the
+XPU wheel index (`https://download.pytorch.org/whl/xpu`). When you upgrade
+PyTorch or FBGEMM, upgrade `fbgemm-xpu` to the release that matches them.
+
 ## Supported operators
 
 This plugin provides Intel® XPU (SYCL) implementations for the following

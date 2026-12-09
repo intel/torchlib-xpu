@@ -106,45 +106,11 @@ Currently, this package is tested on Intel® Data Center GPU Max Series
 
 ## Installation
 
-Pre-built wheels will be available on [PyPI](https://pypi.org) in the future.
+Pre-built release wheels are available at [PyPI](https://pypi.org/project/fbgemm-xpu). Installation requires PyTorch with enabled XPU support which can be fetched from https://download.pytorch.org/whl/xpu:
 
-For now, build from source:
-
-* Install [uv]
-
-* Install Intel oneAPI (DPC++ compiler `icpx`), version 2026.1
-
-* Clone the repository:
-
-```bash
-git clone https://github.com/intel/torchlib-xpu.git && cd torchlib-xpu
 ```
-
-* Create and activate a virtual environment:
-
-```bash
-uv venv
-source .venv/bin/activate
-```
-
-* Build and install `fbgemm-xpu`:
-
-```bash
-uv pip install -e packages/fbgemm-xpu \
-  --index https://download.pytorch.org/whl/xpu
-```
-
-* (Optional) Install test dependencies:
-
-```bash
-uv pip install -e "packages/fbgemm-xpu[test]" \
-  --index https://download.pytorch.org/whl/xpu
-```
-
-* Get installed package version:
-
-```bash
-python -c "import fbgemm_xpu; print(fbgemm_xpu.__version__)"
+pip install fbgemm-xpu \
+  --extra-index-url https://download.pytorch.org/whl/xpu
 ```
 
 ## Benchmarks

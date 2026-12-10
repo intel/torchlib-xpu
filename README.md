@@ -37,8 +37,6 @@ import torch
 import fbgemm_xpu
 ```
 
-See `packages/fbgemm-xpu/README.md` for the supported operators, version compatibility and limitations.
-
 ## Installation
 
 Pre-built release wheels are available at [PyPI](https://pypi.org/project/torchlib-xpu). Installation requires PyTorch with enabled XPU support which can be fetched from https://download.pytorch.org/whl/xpu:

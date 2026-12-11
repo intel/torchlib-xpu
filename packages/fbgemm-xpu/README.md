@@ -12,6 +12,20 @@ import torch
 import fbgemm_xpu
 ```
 
+## FBGEMM CPU version compatibility
+
+Each `fbgemm-xpu` release is built and tested against exactly one FBGEMM (CPU)
+release and one PyTorch release. Other combinations are not supported.
+
+| `fbgemm-xpu` | `fbgemm-gpu-cpu` (FBGEMM) | PyTorch (XPU build) |
+| ------------ | ------------------------- | ------------------- |
+| 0.10.0       | `==1.10.0`                | `~=2.15.0`          |
+
+These pins are declared in `pyproject.toml`, so installing `fbgemm-xpu`
+pulls in the matching `fbgemm-gpu-cpu` automatically. Install PyTorch from the
+XPU wheel index (`https://download.pytorch.org/whl/xpu`). When you upgrade
+PyTorch or FBGEMM, upgrade `fbgemm-xpu` to the release that matches them.
+
 ## Supported operators
 
 This plugin provides Intel® XPU (SYCL) implementations for the following
@@ -59,7 +73,7 @@ operators, registered under the `torch.ops.fbgemm` namespace.
 The following operators are also implemented. Some are documented on FBGEMM's
 jagged tensor operators page; the rest are internal variants, helpers, and
 utility operators. You can find their exact signatures in
-[ops_registry.cpp](src/fbgemm_xpu/ops_registry.cpp):
+`src/fbgemm_xpu/ops_registry.cpp` source file of Intel XPU Plugin for FBGEMM:
 
 - `asynchronous_exclusive_cumsum`
 - `asynchronous_inclusive_cumsum`
@@ -92,73 +106,16 @@ Currently, this package is tested on Intel® Data Center GPU Max Series
 
 ## Installation
 
-Pre-built wheels will be available on [PyPI](https://pypi.org) in the future.
+Pre-built release wheels are available at [PyPI](https://pypi.org/project/fbgemm-xpu). Installation requires PyTorch with enabled XPU support which can be fetched from https://download.pytorch.org/whl/xpu:
 
-For now, build from source:
-
-* Install [uv]
-
-* Install Intel oneAPI (DPC++ compiler `icpx`), version 2026.1
-
-* Clone the repository:
-
-```bash
-git clone https://github.com/intel/torchlib-xpu.git && cd torchlib-xpu
 ```
-
-* Create and activate a virtual environment:
-
-```bash
-uv venv
-source .venv/bin/activate
-```
-
-* Build and install `fbgemm-xpu`:
-
-```bash
-uv pip install -e packages/fbgemm-xpu \
-  --index https://download.pytorch.org/whl/xpu
-```
-
-* (Optional) Install test dependencies:
-
-```bash
-uv pip install -e "packages/fbgemm-xpu[test]" \
-  --index https://download.pytorch.org/whl/xpu
-```
-
-* Get installed package version:
-
-```bash
-python -c "import fbgemm_xpu; print(fbgemm_xpu.__version__)"
+pip install fbgemm-xpu \
+  --extra-index-url https://download.pytorch.org/whl/xpu
 ```
 
 ## Benchmarks
 
-The jagged operators `jagged_to_padded_dense`, `jagged_2d_to_dense`,
-`dense_to_jagged` and `jagged_dense_elementwise_add_jagged_output` are
-benchmarked, forward and backward, with `python -m fbgemm_xpu.bench.jagged_sweep`.
-The upstream FBGEMM jagged tensor benchmark is also patched for XPU.
-
-The TBE training lookups, `dense_embedding_codegen_lookup_function` and
-`split_embedding_codegen_lookup_rowwise_adagrad_function_pt2`, are benchmarked
-forward and backward on the no-bag, unweighted path with
-`python -m fbgemm_xpu.bench.tbe_training`. It loads its workload shapes from
-the `TBEDataConfig` files in [bench/tbe/configs](bench/tbe/configs), and calls
-the operators directly, so it measures the operators rather than
-`SplitTableBatchedEmbeddingBagsCodegen`.
-
-The sparse operators `asynchronous_complete_cumsum`,
-`expand_into_jagged_permute`, `permute_1D_sparse_data`,
-`permute_2D_sparse_data`, `block_bucketize_sparse_features`,
-`reorder_batched_ad_lengths`, `reorder_batched_ad_indices` and
-`jagged_index_select_2d_forward` are benchmarked, forward only, with
-`python -m fbgemm_xpu.bench.sparse_sweep`, at the workloads of the cases of
-upstream FBGEMM's `sparse_ops_benchmark.py`.
-
-The [baselines README](bench/baselines/README.md) covers how to reproduce the
-results, what each benchmark measures and the committed baselines. See also
-[CONTRIBUTING.md](../../CONTRIBUTING.md).
+See `BENCHMARKS.md` for the benchmarks, how to run them and the committed baselines.
 
 ## Environment variables
 
@@ -189,11 +146,7 @@ The lookup operators do not currently support:
 
 FBGEMM 1.10 adds `ComputeDevice.XPU` to the high-level training frontend, but
 `SplitTableBatchedEmbeddingBagsCodegen` still takes its device from
-`torch.cuda.current_device()` unless `device=` is given, and the upstream
-high-level TBE tests do not exercise these lookup operators on XPU. Instead, CI
-runs [`test_lookup_ops.py`](tests/test_lookup_ops.py), which calls the
-supported `torch.ops.fbgemm` methods directly on XPU. The separately patched
-upstream FBGEMM tests cover the existing non-lookup operators.
+`torch.cuda.current_device()` unless `device=` is given.
 
 `bounds_check_indices` implements version 1 only, with the `FATAL`, `WARNING`
 and `IGNORE` modes. Version 2, `prefetch_pipeline=True` and the
@@ -205,9 +158,6 @@ merge operators (`merge_pooled_embeddings`, `sum_reduce_to_one`) are not
 implemented on XPU.
 
 [FBGEMM]: https://github.com/pytorch/FBGEMM
-[uv]: https://github.com/astral-sh/uv
-[PVC]: https://www.intel.com/content/www/us/en/ark/products/series/232874/intel-data-center-gpu-max-series.html
-
 [fbgemm-sparse-ops]: https://docs.pytorch.org/FBGEMM/fbgemm_gpu/python-api/sparse_ops.html
 [fbgemm-tbe-training]: https://docs.pytorch.org/FBGEMM/fbgemm_gpu/python-api/tbe_ops_training.html
 [op-asynchronous_complete_cumsum]: https://docs.pytorch.org/FBGEMM/fbgemm_gpu/python-api/sparse_ops.html#torch.ops.fbgemm.asynchronous_complete_cumsum

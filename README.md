@@ -11,6 +11,7 @@ This project contains a set of plugins for PyTorch* ecosystem libraries which en
 At the moment project provides plugins for the following frameworks:
 
 * Intel® XPU plugin for [TorchCodec]
+* Intel® XPU plugin for [FBGEMM]
 
 ## Plugins
 
@@ -27,6 +28,15 @@ decoder = torchcodec.decoders.VideoDecoder(
     "input.mp4", device="xpu:0")
 ```
 
+### Intel® XPU plugin for FBGEMM
+
+[FBGEMM] is a low-precision, high-performance matrix-matrix multiplications and convolution library for server-side inference. Intel® XPU plugin for [FBGEMM] provides SYCL implementations of selected FBGEMM operators on the `xpu` device, registered under the `torch.ops.fbgemm` namespace, primarily for DLRM v3 workloads. Load it in your script and use tensors on an XPU device:
+
+```
+import torch
+import fbgemm_xpu
+```
+
 ## Installation
 
 Pre-built release wheels are available at [PyPI](https://pypi.org/project/torchlib-xpu). Installation requires PyTorch with enabled XPU support which can be fetched from https://download.pytorch.org/whl/xpu:
@@ -35,6 +45,8 @@ Pre-built release wheels are available at [PyPI](https://pypi.org/project/torchl
 pip install torchlib-xpu \
   --extra-index-url https://download.pytorch.org/whl/xpu
 ```
+
+`torchlib-xpu` version 0.6.0 and earlier install the Intel® XPU plugin for [TorchCodec] only.
 
 ## Build from sources
 
@@ -84,8 +96,20 @@ uv venv && uv pip install -e . \
   --index https://download.pytorch.org/whl/xpu -vv
 ```
 
+The command above builds all the projects in this repository which are set as dependencies of the root project. To build only specific project, execute:
+```
+# To build TorchCodec XPU plugin:
+uv pip install -e packages/torchcodec-xpu \
+  --index https://download.pytorch.org/whl/xpu -vv
+
+# To build FBGEMM XPU plugin:
+uv pip install -e packages/fbgemm-xpu \
+  --index https://download.pytorch.org/whl/xpu -vv
+```
+
 [Getting Started on Intel GPU]: https://docs.pytorch.org/docs/stable/notes/get_start_xpu.html
 [TorchCodec]: https://github.com/meta-pytorch/torchcodec
+[FBGEMM]: https://github.com/pytorch/FBGEMM
 [uv]: https://github.com/astral-sh/uv
 
 [2026.1]: https://www.intel.com/content/www/us/en/developer/articles/tool/pytorch-prerequisites-for-intel-gpu/2-15.html

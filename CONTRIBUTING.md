@@ -122,6 +122,8 @@ git am $FBGEMM_XPU_PATH/patches/0001-Add-XPU-support-to-fbgemm-tests.patch
 
 The patch file can be reviewed [here](packages/fbgemm-xpu/patches/0001-Add-XPU-support-to-fbgemm-tests.patch). It changes only `fbgemm_gpu/test/`, and CI enforces this.
 
+The upstream high-level TBE tests do not exercise the lookup operators on XPU. Instead, CI runs `test_lookup_ops.py`, which calls the supported `torch.ops.fbgemm` methods directly on XPU. The patched upstream tests cover the existing non-lookup operators.
+
 Only the operators implemented by the plugin are covered, so run the test files individually instead of the whole `fbgemm_gpu/test/` directory:
 
 ```
@@ -142,73 +144,7 @@ pytest -rsf fbgemm_gpu/test/tbe/utils/generate_vbe_metadata_test.py
 pytest -rsf fbgemm_gpu/test/tbe/utils/split_embeddings_utils_test.py
 ```
 
-## How to benchmark Intel® plugin for FBGEMM
-
-The jagged operators are benchmarked with the `jagged-sweep` benchmark shipped in `fbgemm_xpu.bench`. It needs only `fbgemm-xpu` installed with the test dependencies, see [How to test Intel® plugin for FBGEMM](#how-to-test-intel-plugin-for-fbgemm). Run the sweep on a single device with:
-
-```
-ZE_AFFINITY_MASK=0 python -m fbgemm_xpu.bench.jagged_sweep --output jagged_tensor.csv
-```
-
-The sweep can be narrowed with `--batch-sizes`, `--max-lens`, `--embedding-dim`, `--dtypes` (`float32`, `bfloat16`, `float16`), `--families` (`jagged_to_padded_dense`, `jagged_2d_to_dense`, `dense_to_jagged`, `jagged_dense_elementwise_add_jagged_output`) and `--iters`. For a quick check that every case runs, use the `--smoke` flag. It selects a tiny grid and few iterations, so its timings are not meaningful:
-
-```
-python -m fbgemm_xpu.bench.jagged_sweep --smoke --output jagged_sweep_smoke.csv
-```
-
-See the [baselines README](packages/fbgemm-xpu/bench/baselines/README.md) for the sweep definition, how bandwidth is computed and the committed results.
-
-The upstream FBGEMM jagged tensor benchmark script is also patched to time on XPU. Apply both FBGEMM patches to the pinned FBGEMM release (if you already prepared the FBGEMM checkout for testing, apply only the second patch):
-
-```
-export FBGEMM_XPU_PATH=$TORCHLIB_XPU_PATH/packages/fbgemm-xpu/
-git clone --branch v1.10.0 https://github.com/pytorch/FBGEMM.git && cd FBGEMM
-git am $FBGEMM_XPU_PATH/patches/0001-Add-XPU-support-to-fbgemm-tests.patch
-git am $FBGEMM_XPU_PATH/patches/0002-Add-XPU-support-to-fbgemm-jagged-benchmark.patch
-```
-
-The benchmark patch can be reviewed [here](packages/fbgemm-xpu/patches/0002-Add-XPU-support-to-fbgemm-jagged-benchmark.patch). It changes only `fbgemm_gpu/bench/`, and CI enforces this. The patch only edits existing upstream code. New functions and classes go in the [`fbgemm_xpu.bench`](packages/fbgemm-xpu/src/fbgemm_xpu/bench/) package, which the patched script imports: the timing helper (`bench_utils`) and the XPU skips (`skips`).
-
-The patch enables the upstream `device` benchmark on XPU. It only runs the sub-benchmarks whose operators have XPU implementations, and logs a reason for each one it skips:
-
-```
-ZE_AFFINITY_MASK=0 python fbgemm_gpu/bench/jagged_tensor_benchmark.py device --batch-size 8 --max-len 16
-```
-
-The other upstream benchmark cases don't use any XPU-implemented operator, so they are skipped on XPU. Run `python fbgemm_gpu/bench/jagged_tensor_benchmark.py --help` to list all cases and their options.
-
-### TBE training lookups
-
-The table batched embedding (TBE) training lookups are benchmarked with the `tbe-training` benchmark shipped in `fbgemm_xpu.bench`. It times the dense lookup and the split lookup with fused rowwise Adagrad, forward and backward, on the no-bag, unweighted path. Workloads are `TBEDataConfig` JSON files, committed in [`packages/fbgemm-xpu/bench/tbe/configs/`](packages/fbgemm-xpu/bench/tbe/configs/). Run it from the repository root on a single device with:
-
-```
-ZE_AFFINITY_MASK=0 python -m fbgemm_xpu.bench.tbe_training \
-  packages/fbgemm-xpu/bench/tbe/configs/{small,medium,large,skewed}.json \
-  --output tbe_training.csv
-```
-
-It can be narrowed with `--dtypes` (`float32`, `float16`), `--families` (`dense`, `split`) and `--iters`. The `--smoke` flag shrinks every config and runs few iterations, so its timings are not meaningful:
-
-```
-python -m fbgemm_xpu.bench.tbe_training --smoke \
-  packages/fbgemm-xpu/bench/tbe/configs/{small,medium,large,skewed}.json --output tbe_training_smoke.csv
-```
-
-### Sparse operators
-
-The sparse operators are benchmarked with the `sparse-sweep` benchmark shipped in `fbgemm_xpu.bench`. It times, forward only, the XPU sparse operators that a case of upstream FBGEMM's `fbgemm_gpu/bench/sparse_ops_benchmark.py` drives, at that case's workload, after checking every output against FBGEMM's CPU kernel. Run it on a single device with:
-
-```
-ZE_AFFINITY_MASK=0 python -m fbgemm_xpu.bench.sparse_sweep --output sparse_ops.csv
-```
-
-It can be narrowed with `--families` (`asynchronous_complete_cumsum_2d`, `expand_into_jagged_permute`, `asynchronous_complete_cumsum`, `permute_1d_sparse_data`, `permute_2d_sparse_data`, `block_bucketize_sparse_features`, `reorder_batched_ad_lengths`, `reorder_batched_ad_indices`, `reorder_batched_ad_indices_skew`, `jagged_index_select_2d`) and `--iters`. The `--smoke` flag selects tiny shapes and few iterations, so its timings are not meaningful:
-
-```
-python -m fbgemm_xpu.bench.sparse_sweep --smoke --output sparse_sweep_smoke.csv
-```
-
-See the [baselines README](packages/fbgemm-xpu/bench/baselines/README.md) for the workloads, how bandwidth is computed, the upstream cases and XPU operators not benchmarked and the committed results.
+To benchmark the plugin, see [BENCHMARKS.md](packages/fbgemm-xpu/BENCHMARKS.md).
 
 ## Tips
 

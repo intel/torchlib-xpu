@@ -158,9 +158,6 @@ merge operators (`merge_pooled_embeddings`, `sum_reduce_to_one`) are not
 implemented on XPU.
 
 [FBGEMM]: https://github.com/pytorch/FBGEMM
-[uv]: https://github.com/astral-sh/uv
-[PVC]: https://www.intel.com/content/www/us/en/ark/products/series/232874/intel-data-center-gpu-max-series.html
-
 [fbgemm-sparse-ops]: https://docs.pytorch.org/FBGEMM/fbgemm_gpu/python-api/sparse_ops.html
 [fbgemm-tbe-training]: https://docs.pytorch.org/FBGEMM/fbgemm_gpu/python-api/tbe_ops_training.html
 [op-asynchronous_complete_cumsum]: https://docs.pytorch.org/FBGEMM/fbgemm_gpu/python-api/sparse_ops.html#torch.ops.fbgemm.asynchronous_complete_cumsum

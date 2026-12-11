@@ -14,6 +14,7 @@ dependencies = [ "torchcodec-xpu", "fbgemm-xpu" ]
 test = [
     "pre-commit",
     "ruff",
+    "fbgemm-xpu[test]",
     "torchcodec-xpu[test]"
 ]
 

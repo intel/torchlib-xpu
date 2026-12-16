@@ -178,16 +178,20 @@ namespace fbgemm_xpu {
                     launched_small_kernel = true;
                     constexpr size_t kSmallThreadGroupSize = kEmbeddingSize / 4;
                     constexpr size_t sg_size = kThreadGroupSize;
-                    constexpr size_t kBlockDimY = kForwardMaxThreads / sg_size;
-                    const size_t grid_x_uncapped = {%- if dense %}(total_B + kBlockDimY - 1) / kBlockDimY{%- else %}div_round_up(static_cast<size_t>(total_B), kBlockDimY){%- endif %};
+                    // Bags per work-group; the lane dimension stays sg_size.
+                    const size_t block_dim_y = static_cast<size_t>(xpu_work_group_size<1>(
+                        "TBE_FWD_SMALL_ROWS",
+                        {static_cast<int64_t>(kForwardMaxThreads / sg_size)},
+                        static_cast<int64_t>(sg_size))[0]);
+                    const size_t grid_x_uncapped = {%- if dense %}(total_B + block_dim_y - 1) / block_dim_y{%- else %}div_round_up(static_cast<size_t>(total_B), block_dim_y){%- endif %};
                     const uint32_t grid_x = xpu_cap_grid_dim_x(
-                        grid_x_uncapped, kBlockDimY * sg_size);
+                        grid_x_uncapped, block_dim_y * sg_size);
 
                     queue.submit([&](sycl::handler& cgh) {
                         cgh.parallel_for<{{ mdesc | capitalize }}EmbeddingNobagCodegenForwardUnweightedSmallKernel<emb_t, cache_t, output_t, index_t, kSmallThreadGroupSize>>(
                             sycl::nd_range<2>(
-                                sycl::range<2>(grid_x * kBlockDimY, sg_size),
-                                sycl::range<2>(kBlockDimY, sg_size)
+                                sycl::range<2>(grid_x * block_dim_y, sg_size),
+                                sycl::range<2>(block_dim_y, sg_size)
                             ),
                             {{ mdesc | capitalize }}EmbeddingNobagCodegenForwardUnweightedSmallKernel<emb_t, cache_t, output_t, index_t, kSmallThreadGroupSize>(
                                 dev_weights.packed_accessor64<emb_t, 1, RestrictPtrTraits>(),
@@ -218,7 +222,11 @@ namespace fbgemm_xpu {
                         {%- endif %}
                         const size_t local_x = kThreadGroupSize;
 
-                        const size_t local_y = kForwardMaxThreads / kThreadGroupSize;
+                        // Bags per work-group; the lane dimension stays local_x.
+                        const size_t local_y = static_cast<size_t>(xpu_work_group_size<1>(
+                            "TBE_FWD_ROWS",
+                            {static_cast<int64_t>(kForwardMaxThreads / kThreadGroupSize)},
+                            static_cast<int64_t>(local_x))[0]);
                         const size_t grid_x_uncapped = div_round_up(static_cast<size_t>(total_B), local_y);
                         const uint32_t grid_x = xpu_cap_grid_dim_x(
                             grid_x_uncapped, local_y * local_x);

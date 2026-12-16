@@ -409,7 +409,11 @@ at::Tensor reorder_batched_ad_lengths_xpu(
         ? at::empty({T * num_ads_in_batch}, cat_ad_lengths.options())
         : at::empty_like(cat_ad_lengths);
 
-    const int64_t grid_size_uncapped = (B * T + 32 - 1) / 32;
+    // Rows (b_t) on dim 0, lanes over the ads on dim 1.
+    const auto [rows_per_group, lanes] =
+            xpu_work_group_size<2>("REORDER_AD_LENGTHS", {32, 32});
+    const int64_t grid_size_uncapped =
+            (B * T + rows_per_group - 1) / rows_per_group;
     TORCH_CHECK(
         grid_size_uncapped >= 0,
         "grid_size must be non-negative, got ",
@@ -419,7 +423,8 @@ at::Tensor reorder_batched_ad_lengths_xpu(
         " and T = ",
         T);
 
-    const uint32_t grid_size = xpu_cap_grid_dim_x(grid_size_uncapped, 32 * 32);
+    const uint32_t grid_size =
+            xpu_cap_grid_dim_x(grid_size_uncapped, rows_per_group * lanes);
 
     sycl::queue& queue = c10::xpu::getCurrentXPUStream().queue();
         FBGEMM_DISPATCH_ALL_TYPES(
@@ -429,8 +434,8 @@ at::Tensor reorder_batched_ad_lengths_xpu(
                     queue.submit([&](sycl::handler& cgh) {
                         cgh.parallel_for<ReorderBatchedAdLengthsKernel<scalar_t>>(
                                 sycl::nd_range<2>(
-                                        sycl::range<2>(32 * grid_size, 32),
-                                        sycl::range<2>(32, 32)),
+                                        sycl::range<2>(rows_per_group * grid_size, lanes),
+                                        sycl::range<2>(rows_per_group, lanes)),
                                 ReorderBatchedAdLengthsKernel<scalar_t>(
                                         cat_ad_lengths.packed_accessor32<
                                                 scalar_t,
@@ -501,11 +506,13 @@ at::Tensor reorder_batched_ad_indices_xpu(
         TORCH_CHECK(num_ads_in_batch * T == reordered_cat_ad_offsets.numel() - 1);
         if (B == 1) {
             // for B = 1 broadcast case
-            constexpr auto kNumWarps = 16;
-            const int work_group_size = kNumWarps * kThreadGroupSize;
+            const int work_group_size = static_cast<int>(xpu_work_group_size<1>(
+                    "REORDER_AD_NARROW_BROADCAST", {16 * kThreadGroupSize}, 1,
+                    kThreadGroupSize)[0]);
+            const int num_warps = work_group_size / kThreadGroupSize;
             const int global_dim =
                     xpu_calc_xblock_count(
-                            reordered_cat_ad_offsets.numel() - 1, kNumWarps) *
+                            reordered_cat_ad_offsets.numel() - 1, num_warps) *
                     work_group_size;
             FBGEMM_DISPATCH_ALL_TYPES(
                     cat_ad_indices.scalar_type(),
@@ -546,10 +553,12 @@ at::Tensor reorder_batched_ad_indices_xpu(
             return reordered_cat_ad_indices;
         } else {
             // for B > 1 and B < 64 broadcast case
-            constexpr auto kNumWarps = 16;
-            const int work_group_size = kNumWarps * kThreadGroupSize;
+            const int work_group_size = static_cast<int>(xpu_work_group_size<1>(
+                    "REORDER_AD_NARROW_BATCHED", {16 * kThreadGroupSize}, 1,
+                    kThreadGroupSize)[0]);
+            const int num_warps = work_group_size / kThreadGroupSize;
             const int global_dim =
-                    xpu_calc_xblock_count(T * num_ads_in_batch, kNumWarps) *
+                    xpu_calc_xblock_count(T * num_ads_in_batch, num_warps) *
                     work_group_size;
             FBGEMM_DISPATCH_ALL_TYPES(
                     cat_ad_indices.scalar_type(),
@@ -610,12 +619,15 @@ at::Tensor reorder_batched_ad_indices_xpu(
                             constexpr auto kNumWarps = 32;
                             const int max_work_group_size = syclDeviceMaxWorkGroupSize();
                             auto max_warp_size = max_work_group_size / kNumWarps;
-                            const int global_dim_y =
+                            const int default_dim_y =
                                     max_warp_size < kThreadGroupSize ? max_warp_size : kThreadGroupSize;
+                            // Rows (b_t) on dim 0, lanes over the elements on dim 1.
+                            const auto [num_warps, global_dim_y] = xpu_work_group_size<2>(
+                                    "REORDER_AD_INDICES", {kNumWarps, default_dim_y});
                             const uint32_t num_groups = xpu_cap_grid_dim_x(
-                                    xpu_calc_xblock_count(B * T, kNumWarps),
-                                    static_cast<int64_t>(kNumWarps) * global_dim_y);
-                            const uint32_t global_dim_x = num_groups * kNumWarps;
+                                    xpu_calc_xblock_count(B * T, num_warps),
+                                    num_warps * global_dim_y);
+                            const uint32_t global_dim_x = num_groups * num_warps;
                             // Upstream launches the vectorized kernel for this
                             // path; it falls back to a scalar copy internally
                             // for short, misaligned or non-4/8-byte segments.
@@ -625,7 +637,7 @@ at::Tensor reorder_batched_ad_indices_xpu(
                                         index_t>>(
                                         sycl::nd_range<2>(
                                                 sycl::range<2>(global_dim_x, global_dim_y),
-                                                sycl::range<2>(kNumWarps, global_dim_y)),
+                                                sycl::range<2>(num_warps, global_dim_y)),
                                         ReorderBatchedAdIndicesVecKernel<scalar_t, index_t>(
                                                 cat_ad_offsets.packed_accessor32<
                                                         index_t,

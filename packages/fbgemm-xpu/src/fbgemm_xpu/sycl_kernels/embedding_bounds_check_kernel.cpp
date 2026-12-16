@@ -44,7 +44,6 @@ namespace {
 
 constexpr int64_t kWarpSize = 32;
 constexpr int64_t kWarpsPerGroup = 8;
-constexpr int64_t kThreadsPerGroup = kWarpSize * kWarpsPerGroup;
 
 template <typename index_t>
 sycl::event launch_bounds_check_offsets(sycl::queue &queue, at::Tensor &offsets,
@@ -53,7 +52,8 @@ sycl::event launch_bounds_check_offsets(sycl::queue &queue, at::Tensor &offsets,
                                         int64_t *fatal_error, int64_t total_B,
                                         int64_t num_indices,
                                         BoundsCheckMode bounds_check_mode) {
-  constexpr int64_t threads = 256;
+  const int64_t threads =
+      xpu_work_group_size<1>("BOUNDS_CHECK_OFFSETS", {256})[0];
   const int64_t requested_groups =
       total_B == 0 ? 1 : (total_B - 1) / threads + 1;
   const uint32_t groups = xpu_cap_grid_dim_x(requested_groups, threads);
@@ -110,10 +110,13 @@ void launch_bounds_check_indices_v1(
     const int64_t *offsets_invalid, int64_t *fatal_error,
     BoundsCheckMode bounds_check_mode,
     const sycl::event &repair_offsets_event) {
+  // Logical warps of warp_size lanes; each checks one bag.
+  const auto [warps_per_group, warp_size] = xpu_work_group_size<2>(
+      "BOUNDS_CHECK_INDICES", {kWarpsPerGroup, kWarpSize});
   const int64_t logical_warps = max_B * T;
-  const int64_t requested_groups = (logical_warps - 1) / kWarpsPerGroup + 1;
+  const int64_t requested_groups = (logical_warps - 1) / warps_per_group + 1;
   const uint32_t groups =
-      xpu_cap_grid_dim_x(requested_groups, kThreadsPerGroup);
+      xpu_cap_grid_dim_x(requested_groups, warps_per_group * warp_size);
 
   auto kernel = BoundsCheckIndicesKernelV1<index_t, vbe>(
       rows_per_table.const_data_ptr<int64_t>(), rows_per_table.stride(0),
@@ -127,10 +130,10 @@ void launch_bounds_check_indices_v1(
     cgh.depends_on(repair_offsets_event);
     cgh.parallel_for<BoundsCheckIndicesKernelV1<index_t, vbe>>(
         sycl::nd_range<2>(
-            sycl::range<2>(static_cast<size_t>(groups * kWarpsPerGroup),
-                           static_cast<size_t>(kWarpSize)),
-            sycl::range<2>(static_cast<size_t>(kWarpsPerGroup),
-                           static_cast<size_t>(kWarpSize))),
+            sycl::range<2>(static_cast<size_t>(groups * warps_per_group),
+                           static_cast<size_t>(warp_size)),
+            sycl::range<2>(static_cast<size_t>(warps_per_group),
+                           static_cast<size_t>(warp_size))),
         kernel);
   });
 }

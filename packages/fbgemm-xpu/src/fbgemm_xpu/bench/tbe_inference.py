@@ -107,7 +107,7 @@ def _grid(smoke: bool) -> list[Case]:
         for dim in (32, 128, 512):
             cases.append(Case((bits,) * 8, dim, 512, 32))
     cases.append(Case((4, 8) * 4, 128, 512, 32))
-    # Table count: one launch per table.
+    # Table count: the host work that grows with it.
     for bits in (4, 8):
         cases.append(Case((bits,) * 1, 128, 512, 32))
         cases.append(Case((bits,) * 32, 128, 512, 32))

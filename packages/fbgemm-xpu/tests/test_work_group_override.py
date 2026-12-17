@@ -27,7 +27,7 @@ TESTS = Path(__file__).parent
 # shapes with a dimension of 1, and lane dimensions narrower than a sub-group
 # where the site allows it. Every work-group stays at or below 512 work-items.
 OVERRIDES = {
-    "INT_NBIT_LOOKUP": "64",
+    "INT_NBIT_LOOKUP": "8x16",
     "BB_CHUNK": "64",
     "BB_CHUNK_LENGTHS": "96",
     "BB_LENGTH_TO_FEATURE": "32",

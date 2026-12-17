@@ -138,17 +138,17 @@ def test_codegen_contract(tmp_path):
         generated = (tmp_path / f"sycl_kernels/gen_embedding_forward_int{bits}_nobag.h").read_text()
         assert f"lookup_int{bits}_nobag" in generated  # nosec B101
         assert f"class LookupInt{bits}NobagKernel" in generated  # nosec B101
-        assert "void operator()(const sycl::nd_item<1>& item) const" in generated  # nosec B101
+        assert "void operator()(const sycl::nd_item<2>& item) const" in generated  # nosec B101
         assert f"queue.parallel_for<LookupInt{bits}NobagKernel<index_t, output_t>>" in generated  # nosec B101
         assert "SPDX-License-Identifier: BSD-3-Clause" in generated  # nosec B101
         assert "SYCL PORT MAPPING TO FBGEMM CUDA SOURCE" in generated  # nosec B101
         assert "embedding_forward_quantized_split_nbit_kernel_template.cu" in generated  # nosec B101
         assert "{{" not in generated and "{%" not in generated  # nosec B101
         assert f"& {(1 << bits) - 1}" in generated  # nosec B101
-        assert "element += work_items_" in generated  # nosec B101
+        assert "position += row_stride" in generated  # nosec B101
         assert "error_ref.fetch_or(row_index < 0 ? 1 : 2)" in generated  # nosec B101
-        assert generated.index("if (row_index < 0 || row_index >= storage_rows_)") < generated.index(  # nosec B101
-            "const uint8_t* row = weights_ + row_index * row_stride_"
+        assert generated.index("if (row_index < 0 || row_index >= storage_rows_[table])") < generated.index(  # nosec B101
+            "const uint8_t* row = weights_ + starts_[table] + row_index"
         )
 
 

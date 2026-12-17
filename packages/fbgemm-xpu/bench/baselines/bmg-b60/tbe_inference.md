@@ -1,12 +1,12 @@
 # tbe_inference.csv
 
-Timings of the INT4 and INT8 embedding lookup on XPU written by `python -m fbgemm_xpu.bench.tbe_inference --output /workspace/remote/memcoal-runs/step4-full/tbe_inference.csv`.
+Timings of the INT4 and INT8 embedding lookup on XPU written by `python -m fbgemm_xpu.bench.tbe_inference --output /workspace/memcoal-runs/s9nbit/tbe_inference.csv`.
 Columns: `family`, `bits`, `output_dtype`, `index_dtype`, `num_tables`, `batch_size`, `mean_len`, `embedding_dim`, `rows`, `total_lengths`, `time_us`, `bytes`, `gb_per_s`.
 
 | Key | Value |
 | --- | --- |
-| command | python -m fbgemm_xpu.bench.tbe_inference --output /workspace/remote/memcoal-runs/step4-full/tbe_inference.csv |
-| date_utc | 2026-12-15T23:25:48+00:00 |
+| command | python -m fbgemm_xpu.bench.tbe_inference --output /workspace/memcoal-runs/s9nbit/tbe_inference.csv |
+| date_utc | 2026-12-17T22:09:03+00:00 |
 | device | Intel(R) Arc(TM) Pro B60 Graphics |
 | driver | 1.17.39395+13 |
 | ze_affinity_mask | 0 |

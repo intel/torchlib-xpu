@@ -563,7 +563,12 @@ small differences as changes.
 ### Reading the numbers
 
 - The operator is called directly, so the timings include its host work: it
-  reads the offsets back to the host to size each table's launch, and the
+  reads the metadata and the error flag back to the host, and the
   timing helper logs `the GPU may have waited for the host` for every case.
-- Time is nearly flat at small sizes (about 1.2 to 1.5 ms even at batch 1),
-  so GB/s there reflects that fixed cost, not memory bandwidth.
+- Time is nearly flat at small sizes (about 1.5 to 1.8 ms even at batch 1),
+  so GB/s there reflects that fixed cost, not memory bandwidth. Most of it is
+  the timing helper, not the operator: it queues a spin on the GPU before each
+  timed call, and an operator that reads back from the device waits for that
+  spin. Timed back to back, the same batch-1 calls take 55 to 90 microseconds.
+  The rows that move with the kernel are the large ones (batch 4096 and
+  dimension 512); small-case differences between recordings are not changes.

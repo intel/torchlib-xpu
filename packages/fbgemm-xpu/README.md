@@ -147,7 +147,7 @@ See `BENCHMARKS.md` for the benchmarks, how to run them and the committed baseli
 
   | `<SITE>` | Operator, kernel | Default |
   | --- | --- | --- |
-  | `INT_NBIT_LOOKUP` | `int_nbit_split_embedding_codegen_lookup_function` | `256` |
+  | `INT_NBIT_LOOKUP` | `int_nbit_split_embedding_codegen_lookup_function`: rows × lanes (four columns each) | by embedding dimension, `256x1` to `8x32` |
   | `TBE_FWD_SMALL_ROWS` | TBE lookups, forward, D ≤ 32: bags per work-group (32 lanes each) | `16` |
   | `TBE_FWD_ROWS` | TBE lookups, forward, D > 32: bags per work-group (32 lanes each) | `16` |
   | `TBE_BWD_WARP_ROWS` | TBE lookups, nobag backward, warp-per-row kernel: rows per work-group (32 lanes each); an explicit value that does not fit in local memory raises an error instead of being reduced | `16` |

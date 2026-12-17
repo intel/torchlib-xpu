@@ -31,9 +31,9 @@
 //     to int32 as the pinned CUDA dispatcher does.
 //   - Packs device table metadata into one host transfer for validation and
 //     launch setup, then reduces physical-storage errors to one device flag.
-//   - Submits one named lookup functor per table. The CUDA launcher includes
-//     the table dimension in its grid; multi-table fusion is tracked as a
-//     separate performance optimization and measured in the package docs.
+//   - Submits one lookup functor per bit rate present, covering every table,
+//     where the CUDA launcher includes the table dimension in its grid. The
+//     functor finds a position's table from the packed metadata.
 //
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -76,15 +76,15 @@ void check_empty(const std::optional<at::Tensor>& tensor, std::string_view name)
 
 template <typename index_t, typename output_t>
 void launch(sycl::queue& queue, int64_t weight_type, const uint8_t* weights,
-            const index_t* indices, output_t* output, int64_t begin, int64_t end,
-            int64_t dimension, int64_t row_stride, int64_t storage_rows, int32_t* error,
-            int64_t work_group_size) {
+            const int64_t* metadata, const index_t* indices, output_t* output,
+            int64_t tables, int64_t bags_per_table, int64_t positions, int64_t dimension,
+            int64_t alignment, int32_t* error, int64_t rows_per_group, int64_t lanes) {
     if (weight_type == 3) {
-        lookup_int4_nobag(queue, weights, indices, output, begin, end, dimension, row_stride,
-                          storage_rows, error, work_group_size);
+        lookup_int4_nobag(queue, weights, metadata, indices, output, tables, bags_per_table,
+                          positions, dimension, alignment, error, rows_per_group, lanes);
     } else {
-        lookup_int8_nobag(queue, weights, indices, output, begin, end, dimension, row_stride,
-                          storage_rows, error, work_group_size);
+        lookup_int8_nobag(queue, weights, metadata, indices, output, tables, bags_per_table,
+                          positions, dimension, alignment, error, rows_per_group, lanes);
     }
 }
 
@@ -141,7 +141,12 @@ at::Tensor int_nbit_lookup(
                 op_name, "offsets must have B * T + 1 elements");
 
     auto& queue = c10::xpu::getCurrentXPUStream(device.index()).queue();
-    const int64_t metadata_size = 4 * tables + 1 + offsets.numel();
+    // The packed metadata ends with the rows each table's storage holds, which
+    // the lookup kernel reads on the device.
+    const int64_t metadata_size = 5 * tables + 1 + offsets.numel();
+    const int64_t storage_rows_begin = 4 * tables + 1 + offsets.numel();
+    const int64_t weights_bytes = dev_weights.numel();
+    const int64_t dense_dimension = int64_t(total_D.expect_int()) / tables;
     auto metadata = at::empty({metadata_size}, dev_weights.options().dtype(at::kLong));
     auto* metadata_ptr = metadata.mutable_data_ptr<int64_t>();
     const auto* dims_ptr = D_offsets.const_data_ptr<int32_t>();
@@ -161,8 +166,22 @@ at::Tensor int_nbit_lookup(
                     metadata_ptr[position] = types_ptr[position - 2 * tables - 1];
                 } else if (position < 4 * tables + 1) {
                     metadata_ptr[position] = placements_ptr[position - 3 * tables - 1];
-                } else {
+                } else if (position < storage_rows_begin) {
                     metadata_ptr[position] = offsets_ptr[position - 4 * tables - 1];
+                } else {
+                    // Rows between this table's start and the next start above it.
+                    const int64_t table = position - storage_rows_begin;
+                    int64_t storage_end = weights_bytes;
+                    for (int64_t other = 0; other < tables; ++other) {
+                        if (starts_ptr[other] > starts_ptr[table] && starts_ptr[other] < storage_end) {
+                            storage_end = starts_ptr[other];
+                        }
+                    }
+                    const int64_t row_bytes =
+                        dense_dimension / (types_ptr[table] == 3 ? 2 : 1) + 4;
+                    const int64_t stride = std::max<int64_t>(
+                        (row_bytes + alignment - 1) / alignment * alignment, 1);
+                    metadata_ptr[position] = (storage_end - starts_ptr[table]) / stride;
                 }
             }
         });
@@ -195,8 +214,6 @@ at::Tensor int_nbit_lookup(
     std::sort(physical_offsets.begin(), physical_offsets.end());
     TORCH_CHECK(physical_offsets.front() >= 0 && physical_offsets.back() <= dev_weights.numel(),
                 op_name, "weights_offsets outside packed storage");
-    std::vector<int64_t> strides(tables);
-    std::vector<int64_t> storage_rows(tables);
     const int64_t batches = (offsets.numel() - 1) / tables;
     bool has_int4 = false;
     bool has_int8 = false;
@@ -208,11 +225,6 @@ at::Tensor int_nbit_lookup(
                     op_name, "only INT4 and INT8 weights are supported");
         has_int4 |= types[table] == 3;
         has_int8 |= types[table] == 2;
-        const int64_t row_bytes = dimension / (types[table] == 3 ? 2 : 1) + 4;
-        strides[table] = ((row_bytes + alignment - 1) / alignment) * alignment;
-        const auto next = std::upper_bound(physical_offsets.begin(), physical_offsets.end(), starts[table]);
-        const int64_t storage_end = next == physical_offsets.end() ? dev_weights.numel() : *next;
-        storage_rows[table] = (storage_end - starts[table]) / strides[table];
     }
     TORCH_CHECK(max_int4_D == (has_int4 ? dimension : 0) &&
                     max_int8_D == (has_int8 ? dimension : 0),
@@ -223,25 +235,37 @@ at::Tensor int_nbit_lookup(
     }
     auto error = at::zeros({1}, dev_weights.options().dtype(at::kInt));
     auto* error_ptr = error.mutable_data_ptr<int32_t>();
-    const int64_t work_group_size = xpu_work_group_size<1>("INT_NBIT_LOOKUP", {256})[0];
+    // INT_NBIT_LOOKUP, in nd_range order: rows per work-group, then lanes per
+    // row, each lane dequantizing four columns. The default is the lanes a row
+    // needs, up to 32, and the rest of 256 as rows.
+    int64_t default_lanes = 1;
+    while (default_lanes < 32 && default_lanes * 4 < dimension) {
+        default_lanes *= 2;
+    }
+    const auto [rows_per_group, lanes] =
+        xpu_work_group_size<2>("INT_NBIT_LOOKUP", {256 / default_lanes, default_lanes});
+    const auto* metadata_device = metadata.const_data_ptr<int64_t>();
+    const int64_t bags_per_table = batches;
     AT_DISPATCH_INDEX_TYPES(indices.scalar_type(), "int_nbit_lookup_xpu", [&] {
-        for (int64_t table = 0; table < tables; ++table) {
-            const auto* weights = dev_weights.const_data_ptr<uint8_t>() + starts[table];
-            const auto* input = indices.const_data_ptr<index_t>();
-            const int64_t begin = boundaries[table * batches];
-            const int64_t end = boundaries[(table + 1) * batches];
+        const auto* input = indices.const_data_ptr<index_t>();
+        const auto* weights = dev_weights.const_data_ptr<uint8_t>();
+        const int64_t positions = indices.numel();
+        for (const int64_t weight_type : {int64_t(3), int64_t(2)}) {
+            if (!(weight_type == 3 ? has_int4 : has_int8)) {
+                continue;
+            }
             if (output_type == at::kFloat) {
-                launch(queue, types[table], weights, input, output.mutable_data_ptr<float>(),
-                       begin, end, dimension, strides[table], storage_rows[table], error_ptr,
-                       work_group_size);
+                launch(queue, weight_type, weights, metadata_device, input,
+                       output.mutable_data_ptr<float>(), tables, bags_per_table, positions,
+                       dimension, alignment, error_ptr, rows_per_group, lanes);
             } else if (output_type == at::kHalf) {
-                launch(queue, types[table], weights, input, output.mutable_data_ptr<at::Half>(),
-                       begin, end, dimension, strides[table], storage_rows[table], error_ptr,
-                       work_group_size);
+                launch(queue, weight_type, weights, metadata_device, input,
+                       output.mutable_data_ptr<at::Half>(), tables, bags_per_table, positions,
+                       dimension, alignment, error_ptr, rows_per_group, lanes);
             } else {
-                launch(queue, types[table], weights, input, output.mutable_data_ptr<at::BFloat16>(),
-                       begin, end, dimension, strides[table], storage_rows[table], error_ptr,
-                       work_group_size);
+                launch(queue, weight_type, weights, metadata_device, input,
+                       output.mutable_data_ptr<at::BFloat16>(), tables, bags_per_table, positions,
+                       dimension, alignment, error_ptr, rows_per_group, lanes);
             }
         }
     });

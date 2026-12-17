@@ -164,7 +164,7 @@ See `BENCHMARKS.md` for the benchmarks, how to run them and the committed baseli
   | `PERMUTE_1D_DATA` | `permute_1D_sparse_data`: work-items per segment × segments | `64x16` |
   | `PERMUTE_2D_DATA` | `permute_2D_sparse_data`, `permute_2D_sparse_preallocated_out`: work-items per segment × segments | `32x32` |
   | `EXPAND_JAGGED_PERMUTE` | `expand_into_jagged_permute`: segments × work-items per segment | `32x32` |
-  | `JAGGED_INDEX_SELECT` | `jagged_index_select_2d_forward` | `256` |
+  | `JAGGED_INDEX_SELECT` | `jagged_index_select_2d_forward`: rows × lanes per row | `256/L`×`L` with `L` = columns rounded up to a power of two, at most 16 up to 128 columns and 32 above |
   | `JAGGED_ROWS` | jagged ↔ dense operators and `jagged_dense_elementwise_*`: rows per work-group (the lanes follow the embedding dimension) | `32` |
   | `JAGGED_OPT_SEARCH`, `JAGGED_OPT_GATHER` | the same, FP16 jagged-output fast path: row search, gather (rows × lanes) | `1024`, `16x16` |
   | `INVERT_PERMUTE` | `invert_permute` | `256` |

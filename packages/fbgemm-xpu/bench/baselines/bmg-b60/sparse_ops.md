@@ -1,12 +1,12 @@
 # sparse_ops.csv
 
-Timings of the XPU sparse operators written by `python -m fbgemm_xpu.bench.sparse_sweep --output /workspace/memcoal-runs/step9/sparse_ops.csv`.
+Timings of the XPU sparse operators written by `python -m fbgemm_xpu.bench.sparse_sweep --output /workspace/memcoal-runs/step9jis/sparse_ops.csv`.
 Columns: `family`, `direction`, `dtype`, `index_dtype`, `batch_size`, `num_segments`, `max_len`, `embedding_dim`, `total_lengths`, `time_us`, `bytes`, `gb_per_s`.
 
 | Key | Value |
 | --- | --- |
-| command | python -m fbgemm_xpu.bench.sparse_sweep --output /workspace/memcoal-runs/step9/sparse_ops.csv |
-| date_utc | 2026-12-17T01:47:40+00:00 |
+| command | python -m fbgemm_xpu.bench.sparse_sweep --output /workspace/memcoal-runs/step9jis/sparse_ops.csv |
+| date_utc | 2026-12-17T19:14:25+00:00 |
 | device | Intel(R) Arc(TM) Pro B60 Graphics |
 | driver | 1.17.39395+13 |
 | ze_affinity_mask | 0 |

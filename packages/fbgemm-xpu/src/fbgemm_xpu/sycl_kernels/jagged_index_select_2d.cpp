@@ -71,34 +71,30 @@ inline int binary_search_upper_bound(const T* data, int n, T target) {
 //
 // DESCRIPTION:
 //   Copies sequences from the input jagged tensor into the output tensor
-//   according to the indices tensor. Uses a group-strided outer loop over
-//   dense output rows, a per-group binary search (broadcast from lane 0) to
-//   locate the source sequence, and a work-group-strided inner loop to copy
-//   columns.
+//   according to the indices tensor. A group of local dimension 1 (the fastest
+//   varying one) lanes copies one dense output row, and the work-group holds
+//   several such groups, so rows narrower than the work-group do not leave
+//   lanes idle. Every lane of a group searches for the source sequence
+//   itself (the lanes read the same address), so there is no work-group
+//   barrier per row. The rows are covered by a grid-stride loop.
 //
 ////////////////////////////////////////////////////////////////////////////////
 template <typename index_t, typename offset_t, typename scalar_t>
 void JaggedIndexSelect2dKernel<index_t, offset_t, scalar_t>::operator()(
-    sycl::nd_item<1> item) const {
-    const int group_id = item.get_group(0);
-    const int group_range = item.get_group_range(0);
-    const int local_id = item.get_local_id(0);
-    const int local_range = item.get_local_range(0);
+    sycl::nd_item<2> item) const {
+    const int64_t rows_per_group = item.get_local_range(0);
+    const int64_t row_stride = item.get_group_range(0) * rows_per_group;
+    const int64_t lane = item.get_local_id(1);
+    const int64_t lanes = item.get_local_range(1);
 
-    // Map groups to output rows using a grid-stride loop.
-    for (offset_t dense_output_offset = group_id;
+    for (offset_t dense_output_offset =
+             item.get_group(0) * rows_per_group + item.get_local_id(0);
          dense_output_offset < num_dense_output_rows_;
-         dense_output_offset += group_range) {
-
-        // Binary search in the first lane, then broadcast to the work-group.
-        int index_pos = 0;
-        if (local_id == 0) {
-            index_pos = binary_search_upper_bound(
-                output_offsets_,
-                static_cast<int>(num_output_rows_),
-                dense_output_offset);
-        }
-        index_pos = sycl::group_broadcast(item.get_group(), index_pos, 0);
+         dense_output_offset += row_stride) {
+        const int index_pos = binary_search_upper_bound(
+            output_offsets_,
+            static_cast<int>(num_output_rows_),
+            dense_output_offset);
 
         // Compute source/destination row offsets.
         const offset_t prev_offset =
@@ -111,7 +107,7 @@ void JaggedIndexSelect2dKernel<index_t, offset_t, scalar_t>::operator()(
         const offset_t input_offset = input_start_offset + rel_index;
 
         // Strided copy across columns.
-        for (int64_t i = local_id; i < num_cols_; i += local_range) {
+        for (int64_t i = lane; i < num_cols_; i += lanes) {
             output_[dense_output_offset * num_cols_ + i] =
                 values_[input_offset * num_cols_ + i];
         }
@@ -134,7 +130,7 @@ void JaggedIndexSelect2dKernel<index_t, offset_t, scalar_t>::operator()(
 //   Validates inputs, allocates the dense output tensor, and dispatches the
 //   templated JaggedIndexSelect2dKernel over all standard scalar types plus
 //   Half and BFloat16, and over index types. Launches at most 65535
-//   work-groups of 256 items each.
+//   work-groups of 256 items, each copying 256 / lanes rows at a time.
 //
 ////////////////////////////////////////////////////////////////////////////////
 at::Tensor jagged_index_select_2d_forward_xpu(
@@ -171,14 +167,21 @@ at::Tensor jagged_index_select_2d_forward_xpu(
     const auto input_offsets_contig = input_offsets.contiguous();
     const auto output_offsets_contig = output_offsets.contiguous();
 
-    // Kernel configuration
-    const int64_t work_group_size =
-        xpu_work_group_size<1>("JAGGED_INDEX_SELECT", {256})[0];
-    int64_t num_groups =
-        std::min(static_cast<int64_t>(65535), num_dense_output_rows);
-    if (num_groups == 0) {
-        num_groups = 1;
+    // Kernel configuration: rows per work-group x lanes per row. A row gets
+    // as many lanes as it has columns, up to 16 for rows of at most 128
+    // columns and 32 above that. On an Arc Pro B60, 16 lanes were up to 1.9x
+    // faster than 32 at 32 to 128 columns, and 1.1 to 1.5x slower from 256.
+    const int64_t max_lanes = num_cols <= 128 ? 16 : 32;
+    int64_t default_lanes = 1;
+    while (default_lanes < max_lanes && default_lanes < num_cols) {
+        default_lanes *= 2;
     }
+    const auto work_group = xpu_work_group_size<2>(
+        "JAGGED_INDEX_SELECT", {256 / default_lanes, default_lanes});
+    const int64_t rows_per_group = work_group[0];
+    const int64_t lanes = work_group[1];
+    const int64_t num_groups = std::min(
+        static_cast<int64_t>(65535), div_round_up(num_dense_output_rows, rows_per_group));
 
     sycl::queue& queue = c10::xpu::getCurrentXPUStream().queue();
 
@@ -194,9 +197,9 @@ at::Tensor jagged_index_select_2d_forward_xpu(
                     queue.submit([&](sycl::handler& cgh) {
                         cgh.parallel_for<
                             JaggedIndexSelect2dKernel<index_t, offset_t, scalar_t>>(
-                            sycl::nd_range<1>(
-                                sycl::range<1>(num_groups * work_group_size),
-                                sycl::range<1>(work_group_size)),
+                            sycl::nd_range<2>(
+                                sycl::range<2>(num_groups * rows_per_group, lanes),
+                                sycl::range<2>(rows_per_group, lanes)),
                             JaggedIndexSelect2dKernel<index_t, offset_t, scalar_t>(
                                 output.data_ptr<scalar_t>(),
                                 values_contig.data_ptr<scalar_t>(),

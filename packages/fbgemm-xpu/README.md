@@ -147,6 +147,7 @@ See `BENCHMARKS.md` for the benchmarks, how to run them and the committed baseli
   | `INT_NBIT_LOOKUP` | `int_nbit_split_embedding_codegen_lookup_function` | `256` |
   | `TBE_FWD_SMALL_ROWS` | TBE lookups, forward, D ≤ 32: bags per work-group (32 lanes each) | `16` |
   | `TBE_FWD_ROWS` | TBE lookups, forward, D > 32: bags per work-group (32 lanes each) | `16` |
+  | `TBE_BWD_WARP_ROWS` | TBE lookups, nobag backward, warp-per-row kernel: rows per work-group (32 lanes each); an explicit value that does not fit in local memory raises an error instead of being reduced | `16` |
   | `BB_COUNT`, `BB_SCATTER` | `block_bucketize_sparse_features(_inference)`, serial kernel: count, scatter | `256` |
   | `BB_CHUNK`, `BB_CHUNK_LENGTHS` | the same, chunked kernel: count and scatter (a multiple of 32), lengths | `256` |
   | `BB_LENGTH_TO_FEATURE` | the same, variable batch sizes per feature | `256` |

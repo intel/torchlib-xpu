@@ -52,6 +52,7 @@ OVERRIDES = {
     "INVERT_PERMUTE": "96",
     "TBE_FWD_SMALL_ROWS": "4",
     "TBE_FWD_ROWS": "8",
+    "TBE_BWD_WARP_ROWS": "4",
 }
 
 # invert_permute, populate_bucketized_permute and the B = 1 broadcast branch of
@@ -186,3 +187,50 @@ def test_invalid_override_raises(site, value, message):
     assert result.returncode != 0  # nosec B101
     assert f"FBGEMM_XPU_WG_{site}" in result.stderr  # nosec B101
     assert message in result.stderr, result.stderr[-4000:]  # nosec B101
+
+
+BACKWARD_CHECK = """
+import fbgemm_xpu  # noqa: F401
+import torch
+
+# The dense lookup's backward launches the warp-per-row kernel.
+from fbgemm_gpu.split_embedding_configs import SparseType
+from fbgemm_gpu.split_table_batched_embeddings_ops_common import PoolingMode
+
+T, E, D, B = 2, 50, 32, 4
+weights = torch.randn(T * E * D, device="xpu", requires_grad=True)
+indices = torch.randint(0, E, (T * B * 3,), device="xpu")
+offsets = torch.arange(0, T * B * 3 + 1, 3, device="xpu")
+table = torch.arange(T + 1, dtype=torch.int64)
+out = torch.ops.fbgemm.dense_embedding_codegen_lookup_function(
+    dev_weights=weights,
+    weights_offsets=(table[:-1] * E * D).to("xpu"),
+    D_offsets=(table * D).to(device="xpu", dtype=torch.int32),
+    total_D=T * D,
+    max_D=D,
+    hash_size_cumsum=(table * E).to("xpu"),
+    total_hash_size_bits=(T * E).bit_length(),
+    indices=indices,
+    offsets=offsets,
+    pooling_mode=PoolingMode.NONE.value,
+    indice_weights=None,
+    feature_requires_grad=None,
+    output_dtype=SparseType.FP32.as_int(),
+    mixed_D=False,
+)
+out.sum().backward()
+torch.xpu.synchronize()
+"""
+
+
+@pytest.mark.parametrize(
+    "value, passes",
+    [("4", True), ("33", False), ("0", False)],
+)
+def test_backward_warp_rows_override(value, passes):
+    result = _run(["-c", BACKWARD_CHECK], {"TBE_BWD_WARP_ROWS": value})
+    if passes:
+        assert result.returncode == 0, result.stderr[-4000:]  # nosec B101
+    else:
+        assert result.returncode != 0  # nosec B101
+        assert "FBGEMM_XPU_WG_TBE_BWD_WARP_ROWS" in result.stderr, result.stderr[-4000:]  # nosec B101

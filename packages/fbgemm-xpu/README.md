@@ -156,7 +156,7 @@ See `BENCHMARKS.md` for the benchmarks, how to run them and the committed baseli
   | `BB_LENGTH_TO_FEATURE` | the same, variable batch sizes per feature | `256` |
   | `BB_POPULATE_PERMUTE` | `populate_bucketized_permute` | `256` |
   | `BOUNDS_CHECK_OFFSETS` | `bounds_check_indices`, offsets check | `256` |
-  | `BOUNDS_CHECK_INDICES` | `bounds_check_indices`, indices check: bags × lanes | `8x32` |
+  | `BOUNDS_CHECK_INDICES` | `bounds_check_indices`, indices check: bags × lanes | by mean bag length, `128x2` to `4x64` |
   | `REORDER_AD_LENGTHS` | `reorder_batched_ad_lengths`: rows × lanes | by mean segment length, `16x16` to `1x256` |
   | `REORDER_AD_INDICES` | `reorder_batched_ad_indices`: rows × lanes | `32x32` on a device whose maximum work-group size is 1024 |
   | `REORDER_AD_NARROW_BROADCAST`, `REORDER_AD_NARROW_BATCHED` | `reorder_batched_ad_indices`, broadcast with T ≤ 320 and B = 1 or 1 < B < 64 (a multiple of 32) | `512` |

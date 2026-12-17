@@ -572,3 +572,25 @@ small differences as changes.
   spin. Timed back to back, the same batch-1 calls take 55 to 90 microseconds.
   The rows that move with the kernel are the large ones (batch 4096 and
   dimension 512); small-case differences between recordings are not changes.
+
+### Launches against table count
+
+The lookup submits one kernel per bit rate present, so host time no longer
+grows with the number of tables. Time of back-to-back calls timed by the host
+(median of 5 repeats of 100 calls, spread under 3% except for a few outliers),
+INT4 and INT8 alike to within 5%, embedding dimension 128, one B60. "Per
+table" is the previous implementation, one launch per table.
+
+| Tables | Batch 1, per table | Batch 1, now | Batch 64, per table | Batch 64, now |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 54 µs | 55 µs | 60 µs | 54 µs |
+| 2 | 60 µs | 54 µs | 69 µs | 61 µs |
+| 8 | 85 µs | 52 µs | 138 µs | 98 µs |
+| 32 | 200 µs | 55 µs | 431 µs | 260 µs |
+| 128 | 633 µs | 77 µs | 1590 µs | 1000 µs |
+
+A single table at batch 1 is about 2 µs slower than before, the cost of the
+extra metadata the device reads. A lookup mixing INT4 and INT8 tables
+launches twice and each launch visits every row, so 128 mixed tables at batch
+64 are 5% slower than before (1.68 ms against 1.59 ms); with 2 or 16 mixed
+tables it is 4 to 9% faster.

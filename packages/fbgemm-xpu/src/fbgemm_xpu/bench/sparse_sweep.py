@@ -533,9 +533,9 @@ _DEVICE_SHAPES = [
         {"world_size": 16},
     ),
 ]
-# Batch-1 inference (a few long rows), and the row counts either side of the
-# serial/chunked selection rule of block_bucketize: at most 8192 rows, and a
-# mean row length of at least 128, takes the chunked kernels. Rows are
+# Batch-1 inference (a few long rows), and row counts where the serial/chunked
+# cost model of block_bucketize chooses differently (8192 rows: serial; 53k
+# rows of mean length 128: chunked). Rows are
 # normally distributed around the mean length, so the first is a few long rows
 # and the others near-uniform ones. batch_size is the number of features.
 _BUCKETIZE_SHAPES = [

@@ -31,11 +31,11 @@
  *   3. BlockBucketizeChunkScatterKernel ranks each index within its chunk
  *      and bucket (sub-group ballot), so positions keep the input order.
  * The output equals the serial path (and the CPU kernel) bit for bit, for
- * pooled rows too. It is chosen for at most kChunkedMaxRows rows with a
- * mean length of at least kChunkedMinMeanRowLength; set
- * FBGEMM_XPU_BLOCK_BUCKETIZE_KERNEL=serial|chunked to force one path.
- * Both auto and chunked take the serial path when the chunk count buffer
- * would exceed kChunkedMaxCounts.
+ * pooled rows too. Auto picks the path with the lower modelled time (see
+ * the cost model below), which depends on the row count, the total and the
+ * longest row; set FBGEMM_XPU_BLOCK_BUCKETIZE_KERNEL=serial|chunked to force
+ * one path. Both auto and chunked take the serial path when the chunk count
+ * buffer would exceed kChunkedMaxCounts.
  *
  * SYCL PORT MAPPING TO FBGEMM CUDA SOURCE
  *   (FBGEMM v1.9.0, fbgemm_gpu/src/sparse_ops/sparse_block_bucketize_features.cu)
@@ -72,8 +72,10 @@
  * XPU host function parameter order matches ops_registry.cpp schema
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <cstring>
 #include <optional>
 #include <type_traits>
@@ -625,6 +627,9 @@ private:
 
 static constexpr int64_t kChunkSize = fbgemm_xpu::kThreadGroupSize;
 static_assert(kChunkSize == 32, "chunk_ballot returns a 32-bit lane mask");
+// Per-chunk counts and their column-wise cumsum never exceed the number of
+// indices, which the selection keeps below 2^31.
+using chunk_count_t = int32_t;
 
 template <typename index_t>
 struct BlockBucketizeFeature {
@@ -782,7 +787,7 @@ public:
         const index_t* block_bucketize_pos_concat,
         const index_t* block_bucketize_pos_offsets,
         const index_t* total_num_blocks,
-        int64_t* chunk_counts,
+        chunk_count_t* chunk_counts,
         index_t* indices_to_lb)
       : lengths_size_(lengths_size), B_(B), my_size_(my_size),
         offsets_data_(offsets_data), chunk_offsets_(chunk_offsets),
@@ -849,7 +854,7 @@ private:
     const index_t* block_bucketize_pos_concat_;
     const index_t* block_bucketize_pos_offsets_;
     const index_t* total_num_blocks_;
-    int64_t* chunk_counts_;
+    chunk_count_t* chunk_counts_;
     index_t* indices_to_lb_;
 };
 
@@ -862,7 +867,7 @@ public:
         int64_t lengths_size,
         int64_t my_size,
         const offset_t* chunk_offsets,
-        const int64_t* chunk_counts_cumsum,
+        const chunk_count_t* chunk_counts_cumsum,
         offset_t* new_lengths_data)
       : lengths_size_(lengths_size), my_size_(my_size),
         chunk_offsets_(chunk_offsets),
@@ -888,7 +893,7 @@ public:
 private:
     int64_t lengths_size_, my_size_;
     const offset_t* chunk_offsets_;
-    const int64_t* chunk_counts_cumsum_;
+    const chunk_count_t* chunk_counts_cumsum_;
     offset_t* new_lengths_data_;
 };
 
@@ -908,7 +913,7 @@ public:
         int64_t my_size,
         const offset_t* offsets_data,
         const offset_t* chunk_offsets,
-        const int64_t* chunk_counts_cumsum,
+        const chunk_count_t* chunk_counts_cumsum,
         const index_t* indices_data,
         const scalar_t* weights_data,
         const index_t* block_sizes_data,
@@ -1019,7 +1024,7 @@ private:
     int64_t lengths_size_, B_, my_size_;
     const offset_t* offsets_data_;
     const offset_t* chunk_offsets_;
-    const int64_t* chunk_counts_cumsum_;
+    const chunk_count_t* chunk_counts_cumsum_;
     const index_t* indices_data_;
     const scalar_t* weights_data_;
     const index_t* block_sizes_data_;
@@ -1061,15 +1066,28 @@ static at::Tensor xpu_excl_cumsum(const at::Tensor& t) {
 // Chunked path: selection and launch
 // ============================================================================
 
-// The serial kernels already fill the device with many rows, and short rows
-// cost them little. On Data Center GPU Max the chunked path was faster from a
-// mean row length of 128 up to 8192 rows, equal near 13k rows and slower at
-// 53k rows. Few long rows mixed into many short ones still take the serial
-// path.
-static constexpr int64_t kChunkedMinMeanRowLength = 128;
-static constexpr int64_t kChunkedMaxRows = 8192;
-// Limit for the per-chunk count buffer (int64 entries, 128 MiB).
-static constexpr int64_t kChunkedMaxCounts = int64_t{1} << 24;
+// Cost model for the choice between the two paths, in microseconds, fitted to
+// measurements on an Arc Pro B60 (rows 16..300k, mean length 1..512, uniform
+// and one-long-row inputs; the chunked path won or tied in every case with a
+// long row). Constants measured on one device: re-fit them when moving to
+// another one.
+// Serial: one work-item walks each row, about 1 us per index of the longest
+// row, or, once there are more rows than the device runs at once, a
+// memory-bound term that grows with the mean row length because neighbouring
+// lanes read addresses a row apart.
+// Chunked: a fixed launch cost plus a term per row (chunk bookkeeping) and
+// one per index.
+static constexpr double kSerialFixedUs = 25.0;
+static constexpr double kSerialLongestRowUsPerIndex = 1.0;
+static constexpr double kSerialBandwidthUsPerIndex = 1e-3 * 0.04;
+static constexpr double kSerialBandwidthUsPerIndexPerMean = 1e-3 * 0.0085;
+static constexpr double kSerialSaturationRows = 32768.0;
+static constexpr double kChunkedFixedUs = 35.0;
+static constexpr double kChunkedUsPerRow = 0.0106;
+static constexpr double kChunkedUsPerIndex = 0.0004;
+// Limit for the per-chunk count buffer (int32 entries, 128 MiB). The counts
+// are int32, so the indices must also stay below 2^31.
+static constexpr int64_t kChunkedMaxCounts = int64_t{1} << 25;
 
 static int64_t chunked_max_chunks(int64_t lengths_sum, int64_t lengths_size) {
     // Each row adds at most one partial chunk.
@@ -1079,17 +1097,37 @@ static int64_t chunked_max_chunks(int64_t lengths_sum, int64_t lengths_size) {
 static bool chunked_counts_fit(
         int64_t lengths_sum, int64_t lengths_size, int64_t my_size) {
     return my_size > 0 &&
+        lengths_sum < std::numeric_limits<int32_t>::max() &&
         chunked_max_chunks(lengths_sum, lengths_size) <= kChunkedMaxCounts / my_size;
 }
 
+static double chunked_cost_us(int64_t lengths_sum, int64_t lengths_size) {
+    return kChunkedFixedUs + kChunkedUsPerRow * static_cast<double>(lengths_size) +
+        kChunkedUsPerIndex * static_cast<double>(lengths_sum);
+}
+
+static double serial_cost_us(
+        int64_t lengths_sum, int64_t lengths_size, int64_t longest_row) {
+    const double rows = static_cast<double>(lengths_size);
+    const double total = static_cast<double>(lengths_sum);
+    const double mean = total / rows;
+    const double memory_bound = total *
+        (kSerialBandwidthUsPerIndex + kSerialBandwidthUsPerIndexPerMean * mean) *
+        std::min(1.0, rows / kSerialSaturationRows);
+    return kSerialFixedUs +
+        std::max(kSerialLongestRowUsPerIndex * static_cast<double>(longest_row),
+                 memory_bound);
+}
+
 static bool use_chunked_block_bucketize(
-        int64_t lengths_sum, int64_t lengths_size, int64_t my_size) {
+        const at::Tensor& lengths, int64_t lengths_sum, int64_t lengths_size,
+        int64_t my_size) {
     const char* choice = std::getenv("FBGEMM_XPU_BLOCK_BUCKETIZE_KERNEL");
     if (choice != nullptr && std::strcmp(choice, "serial") == 0) {
         return false;
     }
-    // Forcing the chunked kernel overrides the speed heuristics, not the
-    // count buffer limit.
+    // Forcing the chunked kernel overrides the speed model, not the count
+    // buffer limit.
     if (choice != nullptr && std::strcmp(choice, "chunked") == 0) {
         return chunked_counts_fit(lengths_sum, lengths_size, my_size);
     }
@@ -1097,9 +1135,22 @@ static bool use_chunked_block_bucketize(
         choice == nullptr || choice[0] == '\0' || std::strcmp(choice, "auto") == 0,
         "FBGEMM_XPU_BLOCK_BUCKETIZE_KERNEL must be auto, serial or chunked, got '",
         choice, "'");
-    return lengths_size > 0 && lengths_size <= kChunkedMaxRows &&
-        lengths_sum >= kChunkedMinMeanRowLength * lengths_size &&
-        chunked_counts_fit(lengths_sum, lengths_size, my_size);
+    if (lengths_size <= 0 || !chunked_counts_fit(lengths_sum, lengths_size, my_size)) {
+        return false;
+    }
+    // The longest row is bounded by the mean below and the total above. Only
+    // when the model does not decide on those bounds is it read back, which
+    // costs one device synchronisation.
+    const double chunked = chunked_cost_us(lengths_sum, lengths_size);
+    const int64_t mean_row = div_round_up(lengths_sum, lengths_size);
+    if (chunked < serial_cost_us(lengths_sum, lengths_size, mean_row)) {
+        return true;
+    }
+    if (chunked >= serial_cost_us(lengths_sum, lengths_size, lengths_sum)) {
+        return false;
+    }
+    const int64_t longest_row = lengths.max().item<int64_t>();
+    return chunked < serial_cost_us(lengths_sum, lengths_size, longest_row);
 }
 
 static void block_bucketize_chunked_xpu(
@@ -1148,7 +1199,7 @@ static void block_bucketize_chunked_xpu(
     const auto chunk_offsets = fbgemm_xpu::local_complete_cumsum_xpu(
         at::div(lengths_contig + (kChunkSize - 1), kChunkSize, "floor"));
     auto chunk_counts = at::zeros(
-        {max_chunks, my_size}, lengths_contig.options().dtype(at::kLong));
+        {max_chunks, my_size}, lengths_contig.options().dtype(at::kInt));
 
     AT_DISPATCH_INDEX_TYPES(
         lengths_contig.scalar_type(), "block_bucketize_chunked_xpu_1", [&] {
@@ -1182,7 +1233,7 @@ static void block_bucketize_chunked_xpu(
                                 bbp_concat_data,
                                 bbp_offsets_data,
                                 total_num_blocks_data,
-                                chunk_counts.data_ptr<int64_t>(),
+                                chunk_counts.data_ptr<chunk_count_t>(),
                                 indices_to_lb_data));
                     });
 
@@ -1196,7 +1247,7 @@ static void block_bucketize_chunked_xpu(
                             BlockBucketizeChunkLengthsKernel<offset_t>(
                                 lengths_size, my_size,
                                 chunk_offsets.data_ptr<offset_t>(),
-                                chunk_counts.data_ptr<int64_t>(),
+                                chunk_counts.data_ptr<chunk_count_t>(),
                                 new_lengths.data_ptr<offset_t>()));
                     });
 
@@ -1213,7 +1264,7 @@ static void block_bucketize_chunked_xpu(
                                     lengths_size, B, my_size,
                                     offsets.data_ptr<offset_t>(),
                                     chunk_offsets.data_ptr<offset_t>(),
-                                    chunk_counts.data_ptr<int64_t>(),
+                                    chunk_counts.data_ptr<chunk_count_t>(),
                                     indices_contig.data_ptr<index_t>(),
                                     weights_data,
                                     block_sizes.data_ptr<index_t>(),
@@ -1398,7 +1449,7 @@ _block_bucketize_sparse_features_xpu(
     const int64_t scatter_threads = xpu_work_group_size<1>("BB_SCATTER", {kThreads})[0];
     const int64_t scatter_gs = grid_size(lengths_size, scatter_threads) * scatter_threads;
 
-    if (use_chunked_block_bucketize(indices.numel(), lengths_size, my_size)) {
+    if (use_chunked_block_bucketize(lengths_contig, indices.numel(), lengths_size, my_size)) {
         const int64_t lengths_sum = indices.numel();
         std::optional<at::Tensor> weights_contig;
         if (weights.has_value()) {

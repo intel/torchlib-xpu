@@ -481,14 +481,14 @@ offsets and twice the output, as it reads only the selected rows.
   kernel time, more so at small shapes. The baseline does not separate the
   wait from the kernel time, so it does not say why `permute_1d_sparse_data`
   reports 56 GB/s against 150 GB/s for `permute_2d_sparse_data`.
-- `block_bucketize_sparse_features` is far from bandwidth-bound: on a B60
-  it takes 72 to 133 ms for 300,000 indices (under 1 GB/s), against 56 to
-  453 GB/s for the other rows of more than 10 MB. That is the kernel's own
-  cost at this shape, not a host wait: the timing helper logs none for these
-  rows. The shape is 299,008 lengths over 2,048 features, and it is not
-  uniform: at seed 0, half the lengths are 0, the rest are 1 to 5, and the
-  last one is 95,130, as the generator, like upstream's, gives it the
-  indices the draws leave over.
+- `block_bucketize_sparse_features` takes 4.8 to 5.1 ms on a B60 for 300,000
+  indices (5 to 10 GB/s), still far from bandwidth-bound.
+  Before the selection rule used the longest row, the same rows took 72 to
+  133 ms (under 1 GB/s), because the serial kernel gave the one 95,130-index
+  row to a single work-item. The shape is 299,008 lengths over 2,048
+  features, and it is not uniform: at seed 0, half the lengths are 0, the
+  rest are 1 to 5, and the last one is 95,130, as the generator, like
+  upstream's, gives it the indices the draws leave over.
 - `reorder_batched_ad_indices` with int64 values reports about 450 GB/s on a
   B60, above the roughly 400 GB/s a large `copy_` reaches with this helper
   (see the jagged sweep's Reading the numbers). Its values lie in [0, 100),

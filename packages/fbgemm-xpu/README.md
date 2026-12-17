@@ -124,10 +124,13 @@ See `BENCHMARKS.md` for the benchmarks, how to run them and the committed baseli
   `block_bucketize_sparse_features_inference`. Both kernels return identical
   results.
 
-  - `auto` (default, also when unset or empty): the chunked kernel, which
-    processes chunks of a row in parallel, for at most 8192 rows with a mean
-    row length of at least 128; otherwise the serial kernel, which processes
-    each row with one work-item.
+  - `auto` (default, also when unset or empty): whichever of the two kernels
+    a cost model fitted on an Arc Pro B60 predicts is faster, from the row
+    count, the number of indices and the longest row. The chunked kernel
+    processes chunks of a row in parallel; the serial kernel processes each
+    row with one work-item. The longest row is read back from the device
+    (one synchronisation) only when the row count and the total alone do not
+    decide.
   - `serial`: always the serial kernel.
   - `chunked`: always the chunked kernel.
 

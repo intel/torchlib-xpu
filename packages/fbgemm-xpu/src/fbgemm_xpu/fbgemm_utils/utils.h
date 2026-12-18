@@ -147,6 +147,49 @@ inline std::array<int64_t, 2> permute_data_default_geometry(
 }
 
 /**
+ * @brief Default {rows, lanes} work-group shape of reorder_batched_ad_lengths
+ *
+ * Each row copies `ads_per_batch` elements with one lane per element, so the
+ * lanes follow that count and the 256 work-items are split into as many rows.
+ * Up to 512 rows are too short to matter and keep the original 32x32. Chosen
+ * from a sweep of 106 shapes on an Arc Pro B60.
+ */
+inline std::array<int64_t, 2> reorder_lengths_default_geometry(
+    int64_t num_rows,
+    int64_t ads_per_batch) {
+  if (num_rows <= 512) {
+    return {32, 32};
+  }
+  const int64_t lanes = ads_per_batch <= 1 ? 1 : ads_per_batch <= 4 ? 2 : ads_per_batch <= 16 ? 4 : 8;
+  return {256 / lanes, lanes};
+}
+
+/**
+ * @brief Default {rows, lanes} work-group shape of the kernels that copy one
+ * segment per row (reorder_batched_ad_indices, expand_into_jagged_permute)
+ *
+ * Many short segments want many rows per work-group so that few lanes idle;
+ * long segments want few rows with wide lanes, and a few long rows want the
+ * widest work-group. Between about 512 and 4096 elements, wide lanes lose on
+ * many rows, so a moderate 4x32 is used. Chosen from sweeps of 86 and 28 shapes on an
+ * Arc Pro B60.
+ */
+inline std::array<int64_t, 2> segment_copy_default_geometry(
+    int64_t num_rows,
+    int64_t mean_length) {
+  if (num_rows <= 512) {
+    return mean_length < 1024 ? std::array<int64_t, 2>{8, 32}
+                              : std::array<int64_t, 2>{1, 256};
+  }
+  if (mean_length <= 1) return {256, 1};
+  if (mean_length <= 4) return {128, 2};
+  if (mean_length <= 64) return {32, 8};
+  if (mean_length <= 512) return {8, 32};
+  if (mean_length <= 4096) return {4, 32};
+  return {1, 128};
+}
+
+/**
  * @brief Work-group size of a launch site, overridable for size sweeps
  *
  * FBGEMM_XPU_WG_<site> replaces the site's work-group size without a rebuild:

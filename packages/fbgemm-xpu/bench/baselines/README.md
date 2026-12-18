@@ -470,7 +470,7 @@ offsets and twice the output, as it reads only the selected rows.
 - `asynchronous_complete_cumsum` (the `device` lengths) moves 20 KB in about
   9 µs and is latency-bound: use it to catch kernel latency regressions, not
   bandwidth ones. `reorder_batched_ad_indices_skew` moves 7.5 MB in about
-  400 µs. Upstream built that case to expose load imbalance, as a couple of
+  55 µs. Upstream built that case to expose load imbalance, as a couple of
   its segments hold almost all the indices, so its GB/s reflects the
   imbalance rather than memory bandwidth.
 - The `permute_1d_sparse_data` and `permute_2d_sparse_data` rows include a
@@ -494,11 +494,11 @@ offsets and twice the output, as it reads only the selected rows.
   features, and it is not uniform: at seed 0, half the lengths are 0, the
   rest are 1 to 5, and the last one is 95,130, as the generator, like
   upstream's, gives it the indices the draws leave over.
-- `reorder_batched_ad_indices` with int64 values reports about 450 GB/s on a
+- `reorder_batched_ad_indices` with int64 values reports about 570 GB/s on a
   B60, above the roughly 400 GB/s a large `copy_` reaches with this helper
   (see the jagged sweep's Reading the numbers). Its values lie in [0, 100),
   so their upper bytes are zero, and BMG compresses memory traffic: the int64
-  rows move twice the bytes of the float32 rows in only 10% more time. Read
+  rows move twice the bytes of the float32 rows in 5% less time. Read
   their GB/s as inflated by compression, not as near-peak bandwidth.
 - `total_lengths` is the number of jagged elements the lengths describe: for
   the reorder families, after broadcasting to the ads. For

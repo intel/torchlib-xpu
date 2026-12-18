@@ -348,11 +348,12 @@ void ReorderBatchedAdIndicesVecKernel<Dtype, index_t>::operator()(
                         dst[i] = src[i];
                     }
                     size_t remainder = static_cast<size_t>(num_elements % 4);
-                    if (remainder && tid < remainder) {
+                    // A work-group may have fewer lanes than the remainder.
+                    for (auto r = tid; r < remainder; r += nthreads) {
                         reordered_cat_ad_indices_
-                                [output_segment_start + num_elements - tid - 1] =
+                                [output_segment_start + num_elements - r - 1] =
                                         cat_ad_indices_
-                                                [input_segment_start + num_elements - tid - 1];
+                                                [input_segment_start + num_elements - r - 1];
                     }
                 } else {
                     // Fall back to scalar loads if misaligned
@@ -411,7 +412,10 @@ at::Tensor reorder_batched_ad_lengths_xpu(
 
     // Rows (b_t) on dim 0, lanes over the ads on dim 1.
     const auto [rows_per_group, lanes] =
-            xpu_work_group_size<2>("REORDER_AD_LENGTHS", {32, 32});
+            xpu_work_group_size<2>(
+                    "REORDER_AD_LENGTHS",
+                    reorder_lengths_default_geometry(
+                            B * T, num_ads_in_batch / std::max<int64_t>(B, 1)));
     const int64_t grid_size_uncapped =
             (B * T + rows_per_group - 1) / rows_per_group;
     TORCH_CHECK(
@@ -616,14 +620,12 @@ at::Tensor reorder_batched_ad_indices_xpu(
                         cat_ad_offsets.scalar_type(),
                         "reorder_batched_ad_indices_kernel_xpu_2",
                         [&] {
-                            constexpr auto kNumWarps = 32;
-                            const int max_work_group_size = syclDeviceMaxWorkGroupSize();
-                            auto max_warp_size = max_work_group_size / kNumWarps;
-                            const int default_dim_y =
-                                    max_warp_size < kThreadGroupSize ? max_warp_size : kThreadGroupSize;
                             // Rows (b_t) on dim 0, lanes over the elements on dim 1.
                             const auto [num_warps, global_dim_y] = xpu_work_group_size<2>(
-                                    "REORDER_AD_INDICES", {kNumWarps, default_dim_y});
+                                    "REORDER_AD_INDICES",
+                                    segment_copy_default_geometry(
+                                            B * T,
+                                            reordered_cat_ad_indices.numel() / std::max<int64_t>(B * T, 1)));
                             const uint32_t num_groups = xpu_cap_grid_dim_x(
                                     xpu_calc_xblock_count(B * T, num_warps),
                                     num_warps * global_dim_y);

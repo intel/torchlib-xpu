@@ -212,9 +212,10 @@ permute_1D_sparse_data_xpu(
     // Phase 1: Allocate and compute permuted_lengths
     at::Tensor permuted_lengths = at::empty({permuted_lengths_size}, lengths.options());
 
-    // Launch lengths permutation kernel
-    constexpr int kLocalSize = 256;
-    const int64_t global_size = ((permuted_lengths_size + kLocalSize - 1) / kLocalSize) * kLocalSize;
+    // Lengths permutation kernel (PERMUTE_1D_LENGTHS)
+    const int64_t local_size =
+        xpu_work_group_size<1>("PERMUTE_1D_LENGTHS", {256})[0];
+    const int64_t global_size = ((permuted_lengths_size + local_size - 1) / local_size) * local_size;
 
     AT_DISPATCH_INDEX_TYPES(
     permute.scalar_type(), "permute_1D_lengths_permute_type", [&] {
@@ -225,7 +226,7 @@ permute_1D_sparse_data_xpu(
                     cgh.parallel_for<Permute1DLengthsKernel<index_t, permute_t>>(
                         sycl::nd_range<1>(
                             sycl::range<1>(global_size),
-                            sycl::range<1>(kLocalSize)
+                            sycl::range<1>(local_size)
                         ),
                         Permute1DLengthsKernel<index_t, permute_t>(
                             permuted_lengths_size,
@@ -256,14 +257,16 @@ permute_1D_sparse_data_xpu(
     at::Tensor permuted_indices = at::empty(permuted_indices_size, indices.options());
     std::optional<at::Tensor> permuted_weights = std::nullopt;
 
-    // Phase 5: Launch data permutation kernel
-    constexpr int32_t kThreadsPerSegment = 64;
-    constexpr int32_t kSegmentsPerBlock = 16;
+    // Phase 5: Launch data permutation kernel (PERMUTE_1D_DATA, in nd_range
+    // order: work-items per segment, segments per work-group)
+    const auto [threads_per_segment, segments_per_block] =
+        xpu_work_group_size<2>("PERMUTE_1D_DATA", {64, 16});
 
-    const int64_t num_blocks = (permuted_lengths_size + kSegmentsPerBlock - 1) / kSegmentsPerBlock;
-    sycl::range<2> global_range{static_cast<size_t>(num_blocks * kThreadsPerSegment),
-                                 static_cast<size_t>(kSegmentsPerBlock)};
-    sycl::range<2> local_range{kThreadsPerSegment, kSegmentsPerBlock};
+    const int64_t num_blocks = (permuted_lengths_size + segments_per_block - 1) / segments_per_block;
+    sycl::range<2> global_range{static_cast<size_t>(num_blocks * threads_per_segment),
+                                 static_cast<size_t>(segments_per_block)};
+    sycl::range<2> local_range{static_cast<size_t>(threads_per_segment),
+                                static_cast<size_t>(segments_per_block)};
 
     if (weights.has_value()) {
         // With weights - preserve dimensionality (1D or 2D)

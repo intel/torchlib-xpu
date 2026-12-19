@@ -172,7 +172,8 @@ at::Tensor jagged_index_select_2d_forward_xpu(
     const auto output_offsets_contig = output_offsets.contiguous();
 
     // Kernel configuration
-    constexpr int64_t kWorkGroupSize = 256;
+    const int64_t work_group_size =
+        xpu_work_group_size<1>("JAGGED_INDEX_SELECT", {256})[0];
     int64_t num_groups =
         std::min(static_cast<int64_t>(65535), num_dense_output_rows);
     if (num_groups == 0) {
@@ -194,8 +195,8 @@ at::Tensor jagged_index_select_2d_forward_xpu(
                         cgh.parallel_for<
                             JaggedIndexSelect2dKernel<index_t, offset_t, scalar_t>>(
                             sycl::nd_range<1>(
-                                sycl::range<1>(num_groups * kWorkGroupSize),
-                                sycl::range<1>(kWorkGroupSize)),
+                                sycl::range<1>(num_groups * work_group_size),
+                                sycl::range<1>(work_group_size)),
                             JaggedIndexSelect2dKernel<index_t, offset_t, scalar_t>(
                                 output.data_ptr<scalar_t>(),
                                 values_contig.data_ptr<scalar_t>(),

@@ -127,6 +127,26 @@ static inline int64_t syclDeviceMaxWorkGroupSize(
 }
 
 /**
+ * @brief Default {segments, lanes} work-group shape of the permute data kernels
+ *
+ * A segment is copied by one group of lanes, so the lanes should match the
+ * segment length: about half the mean length rounded down to a power of two,
+ * from 16 (below that most lanes idle) to 256 (the work-group size, which also
+ * gives few long segments one work-group each). The work-group holds 256 / lanes
+ * segments. Chosen from a sweep of 12 shapes on an Arc Pro B60.
+ */
+inline std::array<int64_t, 2> permute_data_default_geometry(
+    int64_t total_elements,
+    int64_t num_segments) {
+  const int64_t mean_length = total_elements / std::max<int64_t>(num_segments, 1);
+  int64_t lanes = 16;
+  while (lanes < 256 && lanes * 2 <= mean_length) {
+    lanes *= 2;
+  }
+  return {256 / lanes, lanes};
+}
+
+/**
  * @brief Work-group size of a launch site, overridable for size sweeps
  *
  * FBGEMM_XPU_WG_<site> replaces the site's work-group size without a rebuild:

@@ -479,8 +479,13 @@ offsets and twice the output, as it reads only the selected rows.
   run logs `the GPU may have waited for the host` for these rows only.
   Callers that pass the sum avoid the wait, so these rows overstate their
   kernel time, more so at small shapes. The baseline does not separate the
-  wait from the kernel time, so it does not say why `permute_1d_sparse_data`
-  reports 56 GB/s against 150 GB/s for `permute_2d_sparse_data`.
+  wait from the kernel time.
+  The data kernels used to run with the lane index as the slower work-item
+  dimension, so neighbouring lanes copied different segments; the first
+  baseline's 56 GB/s for `permute_1d_sparse_data` against 150 GB/s for
+  `permute_2d_sparse_data` came from that. They now index consecutive
+  elements with the fastest dimension and size the work-group from the mean
+  segment length, and the default-shape rows take 2.3 to 5.6 times less time.
 - `block_bucketize_sparse_features` takes 4.8 to 5.1 ms on a B60 for 300,000
   indices (5 to 10 GB/s), still far from bandwidth-bound.
   Before the selection rule used the longest row, the same rows took 72 to

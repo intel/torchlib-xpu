@@ -41,9 +41,9 @@ OVERRIDES = {
     "REORDER_AD_NARROW_BATCHED": "128",
     "REORDER_AD_INDICES": "8x16",
     "PERMUTE_1D_LENGTHS": "64",
-    "PERMUTE_1D_DATA": "128x1",
+    "PERMUTE_1D_DATA": "1x128",
     "PERMUTE_2D_LENGTHS": "32",
-    "PERMUTE_2D_DATA": "16x8",
+    "PERMUTE_2D_DATA": "8x16",
     "JAGGED_ROWS": "4",
     "JAGGED_OPT_SEARCH": "128",
     "JAGGED_OPT_GATHER": "8x4",
@@ -234,3 +234,44 @@ def test_backward_warp_rows_override(value, passes):
     else:
         assert result.returncode != 0  # nosec B101
         assert "FBGEMM_XPU_WG_TBE_BWD_WARP_ROWS" in result.stderr, result.stderr[-4000:]  # nosec B101
+
+
+# 2**21 one-element segments with 1024 lanes each would need 2**31 work-items,
+# one over DPC++'s int32 limit; the permute data launches must cap their grid
+# and still cover every segment.
+PERMUTE_LARGE_GRID_CHECK = """
+import fbgemm_xpu  # noqa: F401
+import torch
+
+segments = 2**21
+generator = torch.Generator().manual_seed(0)
+values = torch.randint(0, 1000, (segments,), generator=generator, dtype=torch.int32)
+
+permute = torch.randperm(segments, generator=generator, dtype=torch.int32)
+lengths = torch.ones(segments, dtype=torch.int32)
+inputs = [permute, lengths, values]
+actual = torch.ops.fbgemm.permute_1D_sparse_data(*[t.xpu() for t in inputs])
+expected = torch.ops.fbgemm.permute_1D_sparse_data(*inputs)
+torch.testing.assert_close(actual[1].cpu(), expected[1], rtol=0, atol=0)
+
+T = 2
+permute = torch.tensor([1, 0], dtype=torch.int32)
+lengths = torch.ones(T, segments // T, dtype=torch.int32)
+inputs = [permute, lengths, values]
+actual = torch.ops.fbgemm.permute_2D_sparse_data(*[t.xpu() for t in inputs])
+expected = torch.ops.fbgemm.permute_2D_sparse_data(*inputs)
+torch.testing.assert_close(actual[1].cpu(), expected[1], rtol=0, atol=0)
+"""
+
+
+@pytest.mark.skipif(
+    torch.xpu.is_available()
+    and torch.xpu.get_device_properties(0).max_work_group_size < 1024,
+    reason="needs a maximum work-group size of at least 1024",
+)
+def test_permute_data_grid_is_capped():
+    result = _run(
+        ["-c", PERMUTE_LARGE_GRID_CHECK],
+        {"PERMUTE_1D_DATA": "1x1024", "PERMUTE_2D_DATA": "1x1024"},
+    )
+    assert result.returncode == 0, result.stderr[-4000:]  # nosec B101

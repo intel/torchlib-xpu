@@ -157,13 +157,13 @@ See `BENCHMARKS.md` for the benchmarks, how to run them and the committed baseli
   | `BB_POPULATE_PERMUTE` | `populate_bucketized_permute` | `256` |
   | `BOUNDS_CHECK_OFFSETS` | `bounds_check_indices`, offsets check | `256` |
   | `BOUNDS_CHECK_INDICES` | `bounds_check_indices`, indices check: bags × lanes | `8x32` |
-  | `REORDER_AD_LENGTHS` | `reorder_batched_ad_lengths`: rows × lanes | `32x32` |
+  | `REORDER_AD_LENGTHS` | `reorder_batched_ad_lengths`: rows × lanes | by mean segment length, `16x16` to `1x256` |
   | `REORDER_AD_INDICES` | `reorder_batched_ad_indices`: rows × lanes | `32x32` on a device whose maximum work-group size is 1024 |
   | `REORDER_AD_NARROW_BROADCAST`, `REORDER_AD_NARROW_BATCHED` | `reorder_batched_ad_indices`, broadcast with T ≤ 320 and B = 1 or 1 < B < 64 (a multiple of 32) | `512` |
   | `PERMUTE_1D_LENGTHS`, `PERMUTE_2D_LENGTHS` | `permute_1D_sparse_data`, `permute_2D_sparse_data`: lengths | `256` |
-  | `PERMUTE_1D_DATA` | `permute_1D_sparse_data`: work-items per segment × segments | `64x16` |
-  | `PERMUTE_2D_DATA` | `permute_2D_sparse_data`, `permute_2D_sparse_preallocated_out`: work-items per segment × segments | `32x32` |
-  | `EXPAND_JAGGED_PERMUTE` | `expand_into_jagged_permute`: segments × work-items per segment | `32x32` |
+  | `PERMUTE_1D_DATA` | `permute_1D_sparse_data`: segments × work-items per segment | by mean segment length, `16x16` to `1x256` |
+  | `PERMUTE_2D_DATA` | `permute_2D_sparse_data`, `permute_2D_sparse_preallocated_out`: segments × work-items per segment | by mean segment length, `16x16` to `1x256` |
+  | `EXPAND_JAGGED_PERMUTE` | `expand_into_jagged_permute`: segments × work-items per segment | by mean segment length, `16x16` to `1x256` |
   | `JAGGED_INDEX_SELECT` | `jagged_index_select_2d_forward`: rows × lanes per row | `256/L`×`L` with `L` = columns rounded up to a power of two, at most 16 up to 128 columns and 32 above |
   | `JAGGED_ROWS` | jagged ↔ dense operators and `jagged_dense_elementwise_*`: rows per work-group (the lanes follow the embedding dimension) | `32` |
   | `JAGGED_OPT_SEARCH`, `JAGGED_OPT_GATHER` | the same, FP16 jagged-output fast path: row search, gather (rows × lanes) | `1024`, `16x16` |

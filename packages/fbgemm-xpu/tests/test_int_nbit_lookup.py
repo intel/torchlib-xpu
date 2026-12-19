@@ -4,7 +4,6 @@
 
 import importlib
 import importlib.metadata
-import importlib.util
 import subprocess  # nosec B404
 import sys
 from pathlib import Path
@@ -139,17 +138,17 @@ def test_codegen_contract(tmp_path):
         generated = (tmp_path / f"sycl_kernels/gen_embedding_forward_int{bits}_nobag.h").read_text()
         assert f"lookup_int{bits}_nobag" in generated  # nosec B101
         assert f"class LookupInt{bits}NobagKernel" in generated  # nosec B101
-        assert "void operator()(const sycl::nd_item<1>& item) const" in generated  # nosec B101
+        assert "void operator()(const sycl::nd_item<2>& item) const" in generated  # nosec B101
         assert f"queue.parallel_for<LookupInt{bits}NobagKernel<index_t, output_t>>" in generated  # nosec B101
         assert "SPDX-License-Identifier: BSD-3-Clause" in generated  # nosec B101
         assert "SYCL PORT MAPPING TO FBGEMM CUDA SOURCE" in generated  # nosec B101
         assert "embedding_forward_quantized_split_nbit_kernel_template.cu" in generated  # nosec B101
         assert "{{" not in generated and "{%" not in generated  # nosec B101
         assert f"& {(1 << bits) - 1}" in generated  # nosec B101
-        assert "element += work_items_" in generated  # nosec B101
+        assert "position += row_stride" in generated  # nosec B101
         assert "error_ref.fetch_or(row_index < 0 ? 1 : 2)" in generated  # nosec B101
-        assert generated.index("if (row_index < 0 || row_index >= storage_rows_)") < generated.index(  # nosec B101
-            "const uint8_t* row = weights_ + row_index * row_stride_"
+        assert generated.index("if (row_index < 0 || row_index >= storage_rows_[table])") < generated.index(  # nosec B101
+            "const uint8_t* row = weights_ + starts_[table] + row_index"
         )
 
 
@@ -406,13 +405,10 @@ def test_high_level_int_nbit(xpu, fbgemm, bits, dimension):
     torch.testing.assert_close(actual.cpu(), expected, rtol=1e-5, atol=1e-6)
 
 
-@pytest.mark.skipif(
-    importlib.util.find_spec("torchrec") is None,
-    reason="TorchRec is not installed",
-)
 @pytest.mark.parametrize("bits", [4, 8])
 @pytest.mark.parametrize("dimension", [4, 512])
 def test_high_level_quant_embedding_collection(xpu, bits, dimension):
+    pytest.importorskip("torchrec.modules.embedding_configs", reason="TorchRec is not installed")
     from fbgemm_gpu.split_table_batched_embeddings_ops_common import BoundsCheckMode
     from torchrec.modules.embedding_configs import DataType, EmbeddingConfig
     from torchrec.quant.embedding_modules import (

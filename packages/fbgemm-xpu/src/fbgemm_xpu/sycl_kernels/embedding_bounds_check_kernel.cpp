@@ -32,6 +32,7 @@
 
 #include "embedding_bounds_check_kernel.h"
 
+#include <array>
 #include <limits>
 
 #include <c10/xpu/XPUStream.h>
@@ -42,10 +43,6 @@
 namespace fbgemm_xpu {
 namespace {
 
-constexpr int64_t kWarpSize = 32;
-constexpr int64_t kWarpsPerGroup = 8;
-constexpr int64_t kThreadsPerGroup = kWarpSize * kWarpsPerGroup;
-
 template <typename index_t>
 sycl::event launch_bounds_check_offsets(sycl::queue &queue, at::Tensor &offsets,
                                         at::Tensor &warning,
@@ -53,7 +50,8 @@ sycl::event launch_bounds_check_offsets(sycl::queue &queue, at::Tensor &offsets,
                                         int64_t *fatal_error, int64_t total_B,
                                         int64_t num_indices,
                                         BoundsCheckMode bounds_check_mode) {
-  constexpr int64_t threads = 256;
+  const int64_t threads =
+      xpu_work_group_size<1>("BOUNDS_CHECK_OFFSETS", {256})[0];
   const int64_t requested_groups =
       total_B == 0 ? 1 : (total_B - 1) / threads + 1;
   const uint32_t groups = xpu_cap_grid_dim_x(requested_groups, threads);
@@ -102,6 +100,28 @@ sycl::event validate_and_repair_bounds_check_offsets(
   return repair_offsets_event;
 }
 
+// One lane group checks one bag, so lanes beyond the bag's length idle and
+// many short bags want many small lane groups: 128x2 for one index per bag
+// is 9x faster than 8x32 at 520000 bags. The lanes follow a sixteenth of the
+// mean bag length, between 2 and 32, and the work-group holds 256 work-items.
+// Below 3000 bags the launch is a few microseconds whatever the shape, so
+// 8x32 stays, except for bags of 1024 or more indices, which take 64 lanes
+// because there are too few of them to fill the device. Measured on a B60
+// over 1 to 520000 bags and 1 to 4096 indices per bag (see the README).
+std::array<int64_t, 2> bounds_check_indices_default_geometry(
+    int64_t num_indices, int64_t total_B) {
+  const int64_t mean_length = num_indices / std::max<int64_t>(total_B, 1);
+  int64_t lanes = 2;
+  if (total_B < 3000) {
+    lanes = mean_length >= 1024 ? 64 : 32;
+  } else {
+    while (lanes < 32 && lanes * 16 <= mean_length) {
+      lanes *= 2;
+    }
+  }
+  return {256 / lanes, lanes};
+}
+
 template <typename index_t, bool vbe>
 void launch_bounds_check_indices_v1(
     sycl::queue &queue, const at::Tensor &rows_per_table, at::Tensor &indices,
@@ -110,10 +130,14 @@ void launch_bounds_check_indices_v1(
     const int64_t *offsets_invalid, int64_t *fatal_error,
     BoundsCheckMode bounds_check_mode,
     const sycl::event &repair_offsets_event) {
+  // Logical warps of warp_size lanes; each checks one bag.
+  const auto [warps_per_group, warp_size] = xpu_work_group_size<2>(
+      "BOUNDS_CHECK_INDICES",
+      bounds_check_indices_default_geometry(indices.numel(), total_B));
   const int64_t logical_warps = max_B * T;
-  const int64_t requested_groups = (logical_warps - 1) / kWarpsPerGroup + 1;
+  const int64_t requested_groups = (logical_warps - 1) / warps_per_group + 1;
   const uint32_t groups =
-      xpu_cap_grid_dim_x(requested_groups, kThreadsPerGroup);
+      xpu_cap_grid_dim_x(requested_groups, warps_per_group * warp_size);
 
   auto kernel = BoundsCheckIndicesKernelV1<index_t, vbe>(
       rows_per_table.const_data_ptr<int64_t>(), rows_per_table.stride(0),
@@ -127,10 +151,10 @@ void launch_bounds_check_indices_v1(
     cgh.depends_on(repair_offsets_event);
     cgh.parallel_for<BoundsCheckIndicesKernelV1<index_t, vbe>>(
         sycl::nd_range<2>(
-            sycl::range<2>(static_cast<size_t>(groups * kWarpsPerGroup),
-                           static_cast<size_t>(kWarpSize)),
-            sycl::range<2>(static_cast<size_t>(kWarpsPerGroup),
-                           static_cast<size_t>(kWarpSize))),
+            sycl::range<2>(static_cast<size_t>(groups * warps_per_group),
+                           static_cast<size_t>(warp_size)),
+            sycl::range<2>(static_cast<size_t>(warps_per_group),
+                           static_cast<size_t>(warp_size))),
         kernel);
   });
 }

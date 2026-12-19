@@ -273,10 +273,10 @@ def test_rejects_unknown_kernel(monkeypatch):
 
 
 def test_forced_chunked_respects_count_buffer_limit(monkeypatch):
-    # 8192 rows of 1024 indices in 64 buckets need 270336 x 64 chunk counts,
-    # just over the 2**24 limit, so even a forced chunked call must take the
+    # 8192 rows of 1024 indices in 128 buckets need 270336 x 128 chunk counts,
+    # just over the 2**25 limit, so even a forced chunked call must take the
     # serial kernel and allocate no more than it.
-    my_size = 64
+    my_size = 128
     lengths, indices, block_sizes, _ = _make_case(
         [1024] * 8192, my_size, offset_dtype=torch.int32, index_dtype=torch.int32
     )
@@ -303,3 +303,48 @@ def test_forced_chunked_respects_count_buffer_limit(monkeypatch):
                 got, want, rtol=0, atol=0, msg=lambda message, name=name: f"{name}: {message}"
             )
     assert chunked_peak <= serial_peak, (chunked_peak, serial_peak)  # nosec B101
+
+
+def _peak_memory(monkeypatch, kernel, lengths, indices, block_sizes, my_size):
+    monkeypatch.setenv(ENV, kernel)
+    torch.xpu.synchronize()
+    torch.xpu.reset_peak_memory_stats()
+    start = torch.xpu.memory_allocated()
+    torch.ops.fbgemm.block_bucketize_sparse_features_inference(
+        lengths, indices, False, True, block_sizes, my_size, None
+    )
+    torch.xpu.synchronize()
+    return torch.xpu.max_memory_allocated() - start
+
+
+def test_auto_chooses_chunked_for_a_long_row_among_short_ones(monkeypatch):
+    # The serial kernel walks the 300000-index row with one work-item, which
+    # takes about 0.3 s, so the automatic choice must be the chunked kernel.
+    # Only the chunked kernel allocates the per-chunk counts, and the mean
+    # row length (74) is far below what a mean-based rule would accept.
+    my_size = 64
+    rows = 4096
+    lengths = torch.ones(rows, dtype=torch.int64)
+    lengths[0] = 300000
+    indices = torch.randint(0, 1 << 20, (int(lengths.sum()),), dtype=torch.int64)
+    block_sizes = torch.full((rows,), 1 << 14, dtype=torch.int64)
+    lengths, indices, block_sizes = (t.to(DEVICE) for t in (lengths, indices, block_sizes))
+    args = (lengths, indices, block_sizes, my_size)
+    serial = _peak_memory(monkeypatch, "serial", *args)
+    chunked = _peak_memory(monkeypatch, "chunked", *args)
+    auto = _peak_memory(monkeypatch, "auto", *args)
+    assert chunked > serial  # nosec B101
+    assert auto == chunked  # nosec B101
+
+
+def test_auto_keeps_serial_for_short_uniform_rows(monkeypatch):
+    # With only a few short rows the chunked launch overhead is not worth it.
+    my_size = 64
+    lengths = torch.full((16,), 2, dtype=torch.int64)
+    indices = torch.randint(0, 1 << 20, (32,), dtype=torch.int64)
+    block_sizes = torch.full((16,), 1 << 14, dtype=torch.int64)
+    lengths, indices, block_sizes = (t.to(DEVICE) for t in (lengths, indices, block_sizes))
+    args = (lengths, indices, block_sizes, my_size)
+    serial = _peak_memory(monkeypatch, "serial", *args)
+    auto = _peak_memory(monkeypatch, "auto", *args)
+    assert auto == serial  # nosec B101

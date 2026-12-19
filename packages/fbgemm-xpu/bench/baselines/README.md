@@ -4,7 +4,8 @@ Committed performance baselines for the fbgemm-xpu benchmarks:
 
 - [Jagged operators](#jagged-operators), timed by `jagged-sweep`;
 - [TBE training lookups](#tbe-training-lookups), timed by `tbe-training`;
-- [Sparse operators](#sparse-operators), timed by `sparse-sweep`.
+- [Sparse operators](#sparse-operators), timed by `sparse-sweep`;
+- [TBE inference lookups](#tbe-inference-lookups), timed by `tbe_inference`.
 
 Each CSV is a plain table, so GitHub renders it. The command, date, device,
 driver, versions and benchmark definition of the run that produced it are in
@@ -20,6 +21,8 @@ backward:
 - `jagged_2d_to_dense`
 - `dense_to_jagged`
 - `jagged_dense_elementwise_add_jagged_output`
+- `jagged_dense_elementwise_add` and `jagged_dense_elementwise_mul` (dense
+  output; added after the first recording)
 
 | Hardware | Timings | Run notes |
 | --- | --- | --- |
@@ -43,10 +46,11 @@ The sweep writes two files: `jagged_tensor.csv` with the timings, and
 sweep definition.
 
 The BMG baseline was recorded on one B60 in a Kubernetes pod limited to 4
-CPUs, with `OMP_NUM_THREADS=4`. A second run on the same pod agreed with it
-within the noise given under Reading the numbers, and so did an earlier
-recording taken with upstream's zero fill in place of the flush described
-under Timing below: on a B60 the two flushes time alike.
+CPUs and 32 GiB of memory, with `OMP_NUM_THREADS=4`. Three more runs on the
+same pod agreed with it within the noise given under Reading the numbers. An
+earlier recording, taken with upstream's zero fill in place of the flush
+described under Timing below, showed that on a B60 the two flushes time
+alike.
 
 ### What the sweep measures
 
@@ -107,13 +111,14 @@ achieves.
 #### Reading the numbers
 
 - Small shapes are latency-bound. Below a few MB of traffic the time floors,
-  at about 5 µs on BMG, whatever the size, and their GB/s does not reflect
-  bandwidth. Use them to catch kernel latency regressions.
+  at about 4 to 6 µs on BMG, whatever the size, and their GB/s does not
+  reflect bandwidth. Use them to catch kernel latency regressions.
 - Shapes whose operands fit in the last-level cache (18 MB on B60) start from
   device memory, as the flush evicts them.
-- Run to run, BMG times varied by a median of 0.1%, a 95th percentile of
-  1.0% and at most 4.1%, on shapes under 60 µs; rows over 60 µs stayed
-  within 3%. Treat changes smaller than that as noise.
+- Over four runs on one B60, rows under 60 µs varied by a median of 0.8%, a
+  95th percentile of 5.6% and at most 8.6%, which is at most 0.6 µs; rows of
+  60 µs or more varied by at most 0.7%. Treat changes smaller than that as
+  noise.
 - For reference, a large (2 GB) `copy_` streams at about 400 GB/s on a B60
   with this helper, against the 456 GB/s its memory is rated at.
 - BMG compresses memory traffic: the same `copy_` of zeros reports about
@@ -145,7 +150,8 @@ references. It skips these sub-benchmarks:
   already timed by `jagged-sweep`;
 - `dense_to_jagged_1d`: the D = 1 form of `dense_to_jagged`;
 - the `jagged_dense_elementwise_mul` half of the elementwise sub-benchmark:
-  no XPU implementation.
+  no XPU implementation (the `jagged-sweep` mul family times the operator
+  that has one).
 
 Trace export (`--export-trace`) is not supported on XPU.
 
@@ -184,7 +190,7 @@ in the same format. The notes also record the workloads, a SHA-256 prefix of
 each config file and the peak device memory. Select lookups with `--families`
 (`dense`, `split`) and weight dtypes with `--dtypes` (`float32`, `float16`).
 
-A run takes about 7 minutes on a B60 with 4 CPUs, most of it in the CPU
+A run takes 7 to 9 minutes on a B60 with 4 CPUs, most of it in the CPU
 checks and in starting the timing processes. The `large` config needs
 18.7 GiB of device memory, for the FP32
 dense backward, and about 30 GiB of host memory for the CPU check. On a
@@ -206,8 +212,9 @@ an external host pointer.
 
 The BMG baseline was recorded on one B60 in a Kubernetes pod limited to 4
 CPUs and 32 GiB of memory, with `OMP_NUM_THREADS=4`. Three more runs of
-each config with the same timing code on the same pod agreed with it within
-the noise given under Reading the numbers below.
+each config with the same timing code on the same pod, and four on a second
+pod with the same hardware and limits, agreed with it within the noise given
+under Reading the numbers below.
 
 ### What the benchmark measures
 
@@ -315,19 +322,20 @@ still use L.
   times include that wait, which is part of the operator's cost.
 - The dense backward also zero-fills and writes its gradient of the whole
   table, T × E × D values, whatever the batch. It is therefore slower than
-  the split backward: in FP32, 7.9 ms against 3.8 ms at `medium` and 29.1 ms
-  against 23.4 ms at `large` on a B60.
+  the split backward: in FP32, 7.9 ms against 4.0 ms at `medium` and 29.3 ms
+  against 23.6 ms at `large` on a B60.
 - FP16 weights cut the `medium` and `large` forward times by about 20%, close
   to the 25% fewer bytes the bandwidth formula counts.
 - The `skewed` forward reports about 506 GB/s in FP32 on a B60, above the
   456 GB/s its memory is rated at. The formula counts every lookup as a
   row read from memory, but the most read rows, thousands of lookups each,
   stay in the cache.
-- Over four runs of each config on one B60, forward times varied by at most
-  0.5%, the `large` backwards by at most 0.8% and the `skewed` backwards by
-  at most 4.7%. The `small` and `medium` backwards, where the host round trip
-  weighs most and the pod had only 4 CPUs, varied by up to 15%. Treat changes
-  smaller than that as noise.
+- Over eight runs of each config, four on each of two pods with the same
+  hardware, forward times varied by at most 0.6% and the `large` backwards
+  by at most 1.1%. The other backwards, where the host round trip weighs
+  most, varied by up to 22% at `medium`, 31% at `skewed` and 52% at `small`,
+  and their largest deviations were mostly runs faster than the others.
+  Treat changes smaller than that as noise.
 
 ### Not benchmarked on XPU
 
@@ -336,10 +344,11 @@ still use L.
   have no XPU kernels.
 - Optimisers other than rowwise Adagrad: they have no XPU split lookup.
 - The module path, `SplitTableBatchedEmbeddingBagsCodegen` and
-  `DenseTableBatchedEmbeddingBagsCodegen`: pristine FBGEMM 1.9.0, which these
-  baselines use, has no `ComputeDevice.XPU`, and they hard-code CUDA, MTIA or
-  CPU. FBGEMM 1.10 adds `ComputeDevice.XPU`, which only the split module
-  takes.
+  `DenseTableBatchedEmbeddingBagsCodegen`. In FBGEMM 1.10.0, which these
+  baselines use, the dense module hard-codes CPU, MTIA or CUDA. The split
+  module takes `ComputeDevice.XPU`, new in 1.10, but still takes its device
+  from `torch.cuda.current_device()` unless `device=` is given. The benchmark
+  calls the operators directly instead.
 - Upstream's `tbe_training_benchmark.py` is not patched. It is not in the
   `fbgemm-gpu` wheel, its helpers are imported from the installed wheel, so
   patching the checkout would change nothing that runs, and it builds the
@@ -360,6 +369,12 @@ at the workloads of upstream FBGEMM's `fbgemm_gpu/bench/sparse_ops_benchmark.py`
 - `block_bucketize_sparse_features`
 - `reorder_batched_ad_lengths` and `reorder_batched_ad_indices`
 - `jagged_index_select_2d_forward`
+- `bounds_check_indices` and `block_bucketize_sparse_features_inference`
+  (no upstream case; added for the inference path)
+
+Every family also has extra shapes beyond upstream's default (tiny batches,
+short rows, narrow columns, long rows) so that a launch-geometry change shows
+in the rows it affects. The rows of the original shapes are unchanged.
 
 | Hardware | Timings | Run notes |
 | --- | --- | --- |
@@ -506,9 +521,44 @@ XPU sparse operators with no upstream case, for which no case was added:
 | `asynchronous_exclusive_cumsum` | no upstream case in isolation; not on a hot path of the DLRM v3 XPU workload |
 | `invert_permute` | no upstream case; not on a hot path of the DLRM v3 XPU workload |
 | `populate_bucketized_permute` | no upstream case; not on a hot path of the DLRM v3 XPU workload |
-| `block_bucketize_sparse_features_inference` | no upstream case; not on a hot path of the DLRM v3 XPU workload |
 | `get_infos_metadata` | no upstream case; not on a hot path of the DLRM v3 XPU workload |
 | `permute_2D_sparse_preallocated_out` | no upstream case; `permute_2D_sparse_data`, which is timed, runs its kernel without preallocated outputs |
 
 The same lists are `SKIPPED` in
 [`sparse_sweep.py`](../../src/fbgemm_xpu/bench/sparse_sweep.py).
+
+## TBE inference lookups
+
+Committed performance baseline for the INT4 and INT8 embedding lookup,
+`int_nbit_split_embedding_codegen_lookup_function` on the no-bag path, over
+bit rate, embedding dimension, table count and batch. Each case is checked
+against FBGEMM's CPU kernel before it is timed.
+
+| Hardware | Timings | Run notes |
+| --- | --- | --- |
+| Intel® Arc™ Pro B60 Graphics (BMG) | [bmg-b60/tbe_inference.csv](bmg-b60/tbe_inference.csv) | [bmg-b60/tbe_inference.md](bmg-b60/tbe_inference.md) |
+
+### Reproduce
+
+From the root of the repository:
+
+```
+uv pip install -e "packages/fbgemm-xpu[test]" \
+  --index https://download.pytorch.org/whl/xpu
+ZE_AFFINITY_MASK=0 python -m fbgemm_xpu.bench.tbe_inference \
+  --output tbe_inference.csv
+```
+
+The same advice applies as for the other sweeps: an idle machine, one device
+pinned, and `OMP_NUM_THREADS` set to the CPU limit in a container. The run
+takes about a minute. This baseline is a single recording on one B60 in the
+same pod as the others; its noise has not been measured, so do not read
+small differences as changes.
+
+### Reading the numbers
+
+- The operator is called directly, so the timings include its host work: it
+  reads the offsets back to the host to size each table's launch, and the
+  timing helper logs `the GPU may have waited for the host` for every case.
+- Time is nearly flat at small sizes (about 1.2 to 1.5 ms even at batch 1),
+  so GB/s there reflects that fixed cost, not memory bandwidth.

@@ -6,13 +6,13 @@ Columns: `config`, `family`, `direction`, `dtype`, `batch_size`, `num_tables`, `
 | Key | Value |
 | --- | --- |
 | command | python -m fbgemm_xpu.bench.tbe_training packages/fbgemm-xpu/bench/tbe/configs/small.json packages/fbgemm-xpu/bench/tbe/configs/medium.json packages/fbgemm-xpu/bench/tbe/configs/large.json packages/fbgemm-xpu/bench/tbe/configs/skewed.json --output tbe_training.csv |
-| date_utc | 2026-11-13T00:45:51+00:00 |
+| date_utc | 2026-12-10T18:27:18+00:00 |
 | device | Intel(R) Arc(TM) Pro B60 Graphics |
 | driver | 1.17.39395+13 |
 | ze_affinity_mask | 0 |
-| torch | 2.14.1+xpu |
-| fbgemm_gpu | 1.9.0 |
-| fbgemm_xpu | 0.9.0 |
+| torch | 2.15.0+xpu |
+| fbgemm_gpu | 1.10.0 |
+| fbgemm_xpu | 0.10.0 |
 | timing | median of XPU event times, 2 warm-ups, 36 MB cache flush (2x last-level cache, written, then a second buffer read so the cache is left clean) per iteration, then a torch.xpu._sleep spin sized from the fastest warm-up so the GPU does not wait for the host in the timed window |
 | configs | packages/fbgemm-xpu/bench/tbe/configs/small.json packages/fbgemm-xpu/bench/tbe/configs/medium.json packages/fbgemm-xpu/bench/tbe/configs/large.json packages/fbgemm-xpu/bench/tbe/configs/skewed.json |
 | config_sha256 | small.json: 35cc8cdbd23c344c, medium.json: ce3afc0e864c4072, large.json: b231ffd4ef513171, skewed.json: 5d42ea2f0341e53a |

@@ -165,12 +165,13 @@ permute_2D_sparse_preallocated_out_xpu(
     // ------------------------------------------------------------------------
     // Phase 1: permute lengths
     // ------------------------------------------------------------------------
-    constexpr int32_t kLengthsLocal = 256;
+    const int64_t lengths_local =
+        xpu_work_group_size<1>("PERMUTE_2D_LENGTHS", {256})[0];
     const int64_t lengths_total = static_cast<int64_t>(T) * B;
     const int64_t lengths_blocks =
-        (lengths_total + kLengthsLocal - 1) / kLengthsLocal;
+        (lengths_total + lengths_local - 1) / lengths_local;
     const size_t lengths_global =
-        static_cast<size_t>(lengths_blocks) * kLengthsLocal;
+        static_cast<size_t>(lengths_blocks * lengths_local);
 
     AT_DISPATCH_INDEX_TYPES(
         lengths_contig.scalar_type(), "permute_2D_lengths_xpu", [&] {
@@ -179,7 +180,7 @@ permute_2D_sparse_preallocated_out_xpu(
                 cgh.parallel_for<KernelT>(
                     sycl::nd_range<1>(
                         sycl::range<1>(lengths_global),
-                        sycl::range<1>(kLengthsLocal)),
+                        sycl::range<1>(static_cast<size_t>(lengths_local))),
                     KernelT(
                         T,
                         B,
@@ -217,15 +218,19 @@ permute_2D_sparse_preallocated_out_xpu(
         : at::empty(permuted_indices_size, indices.options());
     std::optional<at::Tensor> permuted_weights = std::nullopt;
 
-    constexpr int32_t kThreadsPerSegment = 32;
-    constexpr int32_t kSegmentsPerBlock = 32;
+    // PERMUTE_2D_DATA, in nd_range order: work-items per segment, segments
+    // per work-group.
+    const auto [threads_per_segment, segments_per_block] =
+        xpu_work_group_size<2>("PERMUTE_2D_DATA", {32, 32});
     const int64_t num_blocks =
-        (static_cast<int64_t>(B) * T + kSegmentsPerBlock - 1) /
-        kSegmentsPerBlock;
+        (static_cast<int64_t>(B) * T + segments_per_block - 1) /
+        segments_per_block;
     const sycl::range<2> global_range{
-        static_cast<size_t>(num_blocks) * kThreadsPerSegment,
-        static_cast<size_t>(kSegmentsPerBlock)};
-    const sycl::range<2> local_range{kThreadsPerSegment, kSegmentsPerBlock};
+        static_cast<size_t>(num_blocks * threads_per_segment),
+        static_cast<size_t>(segments_per_block)};
+    const sycl::range<2> local_range{
+        static_cast<size_t>(threads_per_segment),
+        static_cast<size_t>(segments_per_block)};
 
     if (weights.has_value()) {
         const auto weights_value = weights.value();

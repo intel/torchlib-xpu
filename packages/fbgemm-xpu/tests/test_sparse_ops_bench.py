@@ -33,6 +33,17 @@ def test_variant_names_are_unique_per_dtype():
         assert len(keys) == len(set(keys)), name  # nosec B101
 
 
+def test_row_names_are_unique():
+    # A row is identified by its family name, which carries the variant and
+    # the shape; dtypes are the only columns a name leaves out.
+    for name, family in SPARSE_FAMILIES.items():
+        keys = [
+            (suffix, tuple(sorted((k, str(v)) for k, v in params.items() if k in ("dtype", "index_dtype", "itype"))))
+            for suffix, params in family.cases(smoke=False)
+        ]
+        assert len(keys) == len(set(keys)), name  # nosec B101
+
+
 @requires_xpu
 def test_writes_metadata_and_one_row_per_case(tmp_path):
     output = tmp_path / "sparse_ops.csv"
@@ -59,7 +70,7 @@ def test_writes_metadata_and_one_row_per_case(tmp_path):
     assert "so the GPU does not wait for the host" in metadata["timing"]  # nosec B101
 
     rows = list(csv.DictReader(lines))
-    assert len(rows) == sum(len(f.variants) for f in SPARSE_FAMILIES.values())  # nosec B101
+    assert len(rows) == sum(len(f.cases(smoke=True)) for f in SPARSE_FAMILIES.values())  # nosec B101
     for r in rows:
         assert r["direction"] == "fwd"  # nosec B101
         assert float(r["time_us"]) > 0  # nosec B101

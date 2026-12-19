@@ -422,7 +422,13 @@ class SplitEmbeddingBackwardFindLongSegments{{ find_segs_kernel }}Kernel;
 
                         // Step 3: Warp-per-row kernel — short segments (SL < max_segment_length_per_warp).
                         // CUDA equivalent: split_embedding_nobag_backward_codegen_{{ "dense" if dense else "rowwise_adagrad" }}_unweighted_kernel_warp_per_row_1
-                        int32_t num_warp_per_row_groups = kBackwardMaxThreads / kThreadGroupSize;
+                        // Rows per work-group; the lane dimension stays kThreadGroupSize.
+                        constexpr int32_t kDefaultWarpPerRowGroups = kBackwardMaxThreads / kThreadGroupSize;
+                        int32_t num_warp_per_row_groups = static_cast<int32_t>(xpu_work_group_size<1>(
+                            "TBE_BWD_WARP_ROWS",
+                            {static_cast<int64_t>(kDefaultWarpPerRowGroups)},
+                            static_cast<int64_t>(kThreadGroupSize))[0]);
+                        const int32_t requested_warp_per_row_groups = num_warp_per_row_groups;
                         int32_t warp_per_row_smem_bytes = 0;
                         if constexpr (kUseVecBlocking) {
                             warp_per_row_smem_bytes = compute_num_groups_and_dynamic_smem_bytes(
@@ -432,6 +438,12 @@ class SplitEmbeddingBackwardFindLongSegments{{ find_segs_kernel }}Kernel;
                                 },
                                 used_shared_bytes
                             );
+                            // An explicit size is never silently halved to fit local memory.
+                            TORCH_CHECK(
+                                requested_warp_per_row_groups == kDefaultWarpPerRowGroups ||
+                                    num_warp_per_row_groups == requested_warp_per_row_groups,
+                                "FBGEMM_XPU_WG_TBE_BWD_WARP_ROWS=", requested_warp_per_row_groups,
+                                " needs more local memory than the device has for max_D=", max_D);
                         }
 
                         const int32_t warp_per_row_grid_size = std::min<int32_t>(

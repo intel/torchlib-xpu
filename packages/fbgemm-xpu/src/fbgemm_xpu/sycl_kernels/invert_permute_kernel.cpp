@@ -57,10 +57,10 @@ at::Tensor invert_permute_forward_xpu(const at::Tensor& permute) {
 
     // Kernel configuration
     // Work-group size (local size): number of work-items per work-group
-    constexpr int threads = 256;
+    const int64_t threads = xpu_work_group_size<1>("INVERT_PERMUTE", {256})[0];
     // Global size: total number of work-items across all work-groups
     // Rounded up to multiple of work-group size
-    const int blocks = (N + threads - 1) / threads;
+    const int64_t blocks = (N + threads - 1) / threads;
     const size_t global_size = blocks * threads;
     const size_t local_size = threads;
 

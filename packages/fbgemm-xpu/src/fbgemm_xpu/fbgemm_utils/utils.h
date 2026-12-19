@@ -7,8 +7,15 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 #include <c10/xpu/XPUStream.h>
 
@@ -117,6 +124,83 @@ static inline int64_t syclDeviceMaxWorkGroupSize(
     at::DeviceIndex dev_id = c10::xpu::current_device()) {
   auto* dev_prop = at::xpu::getDeviceProperties(dev_id);
   return dev_prop->max_work_group_size;
+}
+
+/**
+ * @brief Work-group size of a launch site, overridable for size sweeps
+ *
+ * FBGEMM_XPU_WG_<site> replaces the site's work-group size without a rebuild:
+ * "N" for a site with one overridable dimension, "N0xN1" for two, in
+ * nd_range order. Unset or empty keeps `defaults`. The variable is parsed
+ * once per site and process, and an invalid value raises an error rather
+ * than falling back to the default. The package README lists the sites.
+ *
+ * @param site Site name, the suffix of the environment variable
+ * @param defaults The site's work-group size when the variable is unset
+ * @param fixed Product of the launch's other local dimensions, which the
+ *     variable does not change; only used to check the total size against the
+ *     device's maximum work-group size
+ * @param multiple_of Required divisor of every overridden dimension, for
+ *     kernels that build fixed-width lane groups from local ids
+ * @return The work-group size to launch with
+ */
+template <size_t N>
+inline std::array<int64_t, N> xpu_work_group_size(
+    const char* site,
+    const std::array<int64_t, N>& defaults,
+    int64_t fixed = 1,
+    int64_t multiple_of = 1) {
+  static std::mutex mutex;
+  static std::unordered_map<std::string, std::optional<std::array<int64_t, N>>>
+      parsed;
+  const std::string name = std::string("FBGEMM_XPU_WG_") + site;
+
+  std::optional<std::array<int64_t, N>> value;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = parsed.find(name);
+    if (it == parsed.end()) {
+      const char* raw = std::getenv(name.c_str());
+      if (raw != nullptr && raw[0] != '\0') {
+        const std::string text(raw);
+        std::array<int64_t, N> dims{};
+        size_t start = 0;
+        for (size_t d = 0; d < N; ++d) {
+          const size_t end = d + 1 < N ? text.find('x', start) : text.size();
+          const std::string part =
+              end == std::string::npos ? "" : text.substr(start, end - start);
+          TORCH_CHECK(
+              !part.empty() &&
+                  part.find_first_not_of("0123456789") == std::string::npos &&
+                  part.size() <= 9,
+              name, " must be ", N == 1 ? "N" : "N0xN1",
+              " with positive integers, got '", text, "'");
+          dims[d] = std::stoll(part);
+          start = end + 1;
+        }
+        value = dims;
+      }
+      it = parsed.emplace(name, value).first;
+    }
+    value = it->second;
+  }
+  if (!value.has_value()) {
+    return defaults;
+  }
+
+  int64_t total = fixed;
+  for (const int64_t dim : *value) {
+    TORCH_CHECK(dim > 0, name, " dimensions must be positive");
+    TORCH_CHECK(
+        dim % multiple_of == 0, name, " dimensions must be multiples of ",
+        multiple_of, " for this launch site");
+    total *= dim;
+  }
+  TORCH_CHECK(
+      total <= syclDeviceMaxWorkGroupSize(), name, " gives a work-group of ",
+      total, " work-items, above the device's maximum of ",
+      syclDeviceMaxWorkGroupSize());
+  return *value;
 }
 
 // ============================================================================

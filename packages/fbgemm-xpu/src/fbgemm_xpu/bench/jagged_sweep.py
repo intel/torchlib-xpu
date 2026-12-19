@@ -14,6 +14,7 @@ and sweep definition go to a Markdown file next to it, ``jagged_tensor.md``
 here, so the CSV stays a plain table that GitHub renders.
 """
 
+import contextlib
 import csv
 import functools
 import logging
@@ -47,6 +48,13 @@ class SweepFamily:
     grad_inputs: tuple[str, ...]
     fwd_bytes: Callable[[dict[str, torch.Tensor], torch.Tensor], int]
     bwd_bytes: Callable[[dict[str, torch.Tensor], torch.Tensor], int]
+    # Dtypes the family is not timed at, because the CPU reference that checks
+    # it cannot run them.
+    skip_dtypes: tuple[torch.dtype, ...] = ()
+    # Run the CPU check in a forked random state, so that the draws of a
+    # family added later do not change the lengths of the shapes after it, and
+    # the rows of the older families stay comparable with recorded baselines.
+    isolate_rng: bool = False
 
 
 def _jagged_to_dense_bytes(i: dict[str, torch.Tensor], out: torch.Tensor) -> int:
@@ -96,6 +104,43 @@ SWEEP_FAMILIES: dict[str, SweepFamily] = {
         bwd_bytes=lambda i, out: _nbytes(out)
         + _nbytes(i["offsets"])
         + _nbytes(i["dense"]),
+    ),
+    # jagged + dense -> dense: the XPU operator pads x with
+    # jagged_to_padded_dense and adds y with ATen, so the padded copy is an
+    # intermediate that the logical bytes below leave out.
+    "jagged_dense_elementwise_add": SweepFamily(
+        fwd=lambda i, max_len, total_L: torch.ops.fbgemm.jagged_dense_elementwise_add(
+            i["values"], [i["offsets"]], i["dense"]
+        ),
+        grad_inputs=("values", "dense"),
+        # Reads x, offsets and the whole of y, writes the dense output.
+        fwd_bytes=lambda i, out: _nbytes(i["values"])
+        + _nbytes(i["offsets"])
+        + 2 * _nbytes(i["dense"]),
+        # The dense gradient is the output gradient itself; the values
+        # gradient reads the dense gradient and writes the jagged one.
+        bwd_bytes=lambda i, out: 2 * _nbytes(i["values"])
+        + _nbytes(i["offsets"])
+        + _nbytes(i["dense"]),
+        isolate_rng=True,
+    ),
+    # jagged * dense -> jagged, one custom kernel each way.
+    "jagged_dense_elementwise_mul": SweepFamily(
+        fwd=lambda i, max_len, total_L: torch.ops.fbgemm.jagged_dense_elementwise_mul(
+            i["values"], [i["offsets"]], i["dense"]
+        )[0],
+        grad_inputs=("values", "dense"),
+        # Reads x and the matching part of y, writes the output.
+        fwd_bytes=lambda i, out: _nbytes(i["offsets"]) + 3 * _nbytes(i["values"]),
+        # Reads the output gradient, x and the matching part of y; writes the
+        # values gradient and the whole dense gradient.
+        bwd_bytes=lambda i, out: _nbytes(i["offsets"])
+        + 4 * _nbytes(i["values"])
+        + _nbytes(i["dense"]),
+        # FBGEMM's CPU jagged_dense_elementwise_mul_backward has no bfloat16
+        # kernel, so there is no reference to check the XPU result against.
+        skip_dtypes=(torch.bfloat16,),
+        isolate_rng=True,
     ),
 }
 
@@ -221,6 +266,8 @@ def jagged_sweep(
                     "dense": torch.rand(batch_size, max_len, embedding_dim).to(dtype),
                 }
                 for name, family in sweep_families.items():
+                    if dtype in family.skip_dtypes:
+                        continue
                     cpu = {
                         k: v.clone().requires_grad_(k in family.grad_inputs)
                         for k, v in cpu_inputs.items()
@@ -229,9 +276,14 @@ def jagged_sweep(
                         k: v.xpu().requires_grad_(k in family.grad_inputs)
                         for k, v in cpu_inputs.items()
                     }
-                    out, grad_out = _check_against_cpu(
-                        name, family, cpu, xpu, max_len, total_L
-                    )
+                    with (
+                        torch.random.fork_rng(devices=[])
+                        if family.isolate_rng
+                        else contextlib.nullcontext()
+                    ):
+                        out, grad_out = _check_against_cpu(
+                            name, family, cpu, xpu, max_len, total_L
+                        )
                     grad_targets = [xpu[n] for n in family.grad_inputs]
                     timed = {
                         "fwd": (

@@ -118,19 +118,23 @@ at::Tensor expand_into_jagged_permute_xpu(
     // Work-group layout mirrors the CUDA dim3(kWarpSize, T_blocks) launch with
     // the dimension order reversed, because SYCL varies the last nd_range
     // dimension fastest:
-    //   dim 0 -> tables per work-group (kMaxThreads / kWarpSize = 32), CUDA .y
-    //   dim 1 -> within-segment work-items (kWarpSize = 32), CUDA .x
-    constexpr int32_t kThreadsPerSegment = 32;
-    constexpr int32_t kTablesPerBlock = 32;
+    //   dim 0 -> tables per work-group, CUDA .y
+    //   dim 1 -> within-segment work-items, CUDA .x
+    // The default follows the mean segment length. EXPAND_JAGGED_PERMUTE
+    // overrides both, in that order.
+    const auto [tables_per_block, threads_per_segment] = xpu_work_group_size<2>(
+        "EXPAND_JAGGED_PERMUTE",
+        segment_copy_default_geometry(
+            permute_size, output_size / std::max<int64_t>(permute_size, 1)));
     const int64_t num_blocks =
-        (permute_size + kTablesPerBlock - 1) / kTablesPerBlock;
+        (permute_size + tables_per_block - 1) / tables_per_block;
 
     sycl::range<2> global_range{
-        static_cast<size_t>(num_blocks * kTablesPerBlock),
-        static_cast<size_t>(kThreadsPerSegment)};
+        static_cast<size_t>(num_blocks * tables_per_block),
+        static_cast<size_t>(threads_per_segment)};
     sycl::range<2> local_range{
-        static_cast<size_t>(kTablesPerBlock),
-        static_cast<size_t>(kThreadsPerSegment)};
+        static_cast<size_t>(tables_per_block),
+        static_cast<size_t>(threads_per_segment)};
 
     // Mirrors the CUDA dispatch, which binds offsets_t = index_t while keeping
     // the two template parameters distinct.

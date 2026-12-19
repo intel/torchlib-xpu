@@ -7,8 +7,15 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 #include <c10/xpu/XPUStream.h>
 
@@ -117,6 +124,146 @@ static inline int64_t syclDeviceMaxWorkGroupSize(
     at::DeviceIndex dev_id = c10::xpu::current_device()) {
   auto* dev_prop = at::xpu::getDeviceProperties(dev_id);
   return dev_prop->max_work_group_size;
+}
+
+/**
+ * @brief Default {segments, lanes} work-group shape of the permute data kernels
+ *
+ * A segment is copied by one group of lanes, so the lanes should match the
+ * segment length: about half the mean length rounded down to a power of two,
+ * from 16 (below that most lanes idle) to 256 (the work-group size, which also
+ * gives few long segments one work-group each). The work-group holds 256 / lanes
+ * segments. Chosen from a sweep of 12 shapes on an Arc Pro B60.
+ */
+inline std::array<int64_t, 2> permute_data_default_geometry(
+    int64_t total_elements,
+    int64_t num_segments) {
+  const int64_t mean_length = total_elements / std::max<int64_t>(num_segments, 1);
+  int64_t lanes = 16;
+  while (lanes < 256 && lanes * 2 <= mean_length) {
+    lanes *= 2;
+  }
+  return {256 / lanes, lanes};
+}
+
+/**
+ * @brief Default {rows, lanes} work-group shape of reorder_batched_ad_lengths
+ *
+ * Each row copies `ads_per_batch` elements with one lane per element, so the
+ * lanes follow that count and the 256 work-items are split into as many rows.
+ * Up to 512 rows are too short to matter and keep the original 32x32. Chosen
+ * from a sweep of 106 shapes on an Arc Pro B60.
+ */
+inline std::array<int64_t, 2> reorder_lengths_default_geometry(
+    int64_t num_rows,
+    int64_t ads_per_batch) {
+  if (num_rows <= 512) {
+    return {32, 32};
+  }
+  const int64_t lanes = ads_per_batch <= 1 ? 1 : ads_per_batch <= 4 ? 2 : ads_per_batch <= 16 ? 4 : 8;
+  return {256 / lanes, lanes};
+}
+
+/**
+ * @brief Default {rows, lanes} work-group shape of the kernels that copy one
+ * segment per row (reorder_batched_ad_indices, expand_into_jagged_permute)
+ *
+ * Many short segments want many rows per work-group so that few lanes idle;
+ * long segments want few rows with wide lanes, and a few long rows want the
+ * widest work-group. Between about 512 and 4096 elements, wide lanes lose on
+ * many rows, so a moderate 4x32 is used. Chosen from sweeps of 86 and 28 shapes on an
+ * Arc Pro B60.
+ */
+inline std::array<int64_t, 2> segment_copy_default_geometry(
+    int64_t num_rows,
+    int64_t mean_length) {
+  if (num_rows <= 512) {
+    return mean_length < 1024 ? std::array<int64_t, 2>{8, 32}
+                              : std::array<int64_t, 2>{1, 256};
+  }
+  if (mean_length <= 1) return {256, 1};
+  if (mean_length <= 4) return {128, 2};
+  if (mean_length <= 64) return {32, 8};
+  if (mean_length <= 512) return {8, 32};
+  if (mean_length <= 4096) return {4, 32};
+  return {1, 128};
+}
+
+/**
+ * @brief Work-group size of a launch site, overridable for size sweeps
+ *
+ * FBGEMM_XPU_WG_<site> replaces the site's work-group size without a rebuild:
+ * "N" for a site with one overridable dimension, "N0xN1" for two, in
+ * nd_range order. Unset or empty keeps `defaults`. The variable is parsed
+ * once per site and process, and an invalid value raises an error rather
+ * than falling back to the default. The package README lists the sites.
+ *
+ * @param site Site name, the suffix of the environment variable
+ * @param defaults The site's work-group size when the variable is unset
+ * @param fixed Product of the launch's other local dimensions, which the
+ *     variable does not change; only used to check the total size against the
+ *     device's maximum work-group size
+ * @param multiple_of Required divisor of every overridden dimension, for
+ *     kernels that build fixed-width lane groups from local ids
+ * @return The work-group size to launch with
+ */
+template <size_t N>
+inline std::array<int64_t, N> xpu_work_group_size(
+    const char* site,
+    const std::array<int64_t, N>& defaults,
+    int64_t fixed = 1,
+    int64_t multiple_of = 1) {
+  static std::mutex mutex;
+  static std::unordered_map<std::string, std::optional<std::array<int64_t, N>>>
+      parsed;
+  const std::string name = std::string("FBGEMM_XPU_WG_") + site;
+
+  std::optional<std::array<int64_t, N>> value;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = parsed.find(name);
+    if (it == parsed.end()) {
+      const char* raw = std::getenv(name.c_str());
+      if (raw != nullptr && raw[0] != '\0') {
+        const std::string text(raw);
+        std::array<int64_t, N> dims{};
+        size_t start = 0;
+        for (size_t d = 0; d < N; ++d) {
+          const size_t end = d + 1 < N ? text.find('x', start) : text.size();
+          const std::string part =
+              end == std::string::npos ? "" : text.substr(start, end - start);
+          TORCH_CHECK(
+              !part.empty() &&
+                  part.find_first_not_of("0123456789") == std::string::npos &&
+                  part.size() <= 9,
+              name, " must be ", N == 1 ? "N" : "N0xN1",
+              " with positive integers, got '", text, "'");
+          dims[d] = std::stoll(part);
+          start = end + 1;
+        }
+        value = dims;
+      }
+      it = parsed.emplace(name, value).first;
+    }
+    value = it->second;
+  }
+  if (!value.has_value()) {
+    return defaults;
+  }
+
+  int64_t total = fixed;
+  for (const int64_t dim : *value) {
+    TORCH_CHECK(dim > 0, name, " dimensions must be positive");
+    TORCH_CHECK(
+        dim % multiple_of == 0, name, " dimensions must be multiples of ",
+        multiple_of, " for this launch site");
+    total *= dim;
+  }
+  TORCH_CHECK(
+      total <= syclDeviceMaxWorkGroupSize(), name, " gives a work-group of ",
+      total, " work-items, above the device's maximum of ",
+      syclDeviceMaxWorkGroupSize());
+  return *value;
 }
 
 // ============================================================================

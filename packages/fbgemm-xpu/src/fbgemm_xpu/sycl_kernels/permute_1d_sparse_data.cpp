@@ -92,35 +92,35 @@ template <
     typename weights_t>
 void Permute1DDataKernel<has_weight, offsets_t, indices_t, weights_t>::operator()(
     const sycl::nd_item<2>& item) const {
-    // Get segment ID and thread ID within segment
-    const int32_t segment_base = item.get_group(0) * item.get_local_range(1);
-    const int32_t segment_local = item.get_local_id(1);
-    const int32_t segment_id = segment_base + segment_local;
-    const int32_t tid = item.get_local_id(0);
-    const int32_t threads_per_segment = item.get_local_range(0);
+    // Dimension 1 is the fastest-varying, so the lanes of a sub-group walk
+    // consecutive elements of one segment; dimension 0 selects the segment.
+    const int32_t tid = item.get_local_id(1);
+    const int32_t threads_per_segment = item.get_local_range(1);
+    const int64_t segment_stride =
+        static_cast<int64_t>(item.get_group_range(0)) * item.get_local_range(0);
 
-    if (segment_id >= permuted_lengths_size_) {
-        return;
-    }
+    for (int64_t segment_id = item.get_global_id(0);
+         segment_id < permuted_lengths_size_;
+         segment_id += segment_stride) {
+        // Calculate segment boundaries
+        const offsets_t output_start = output_offsets_[segment_id];
+        const offsets_t output_end = (segment_id == permuted_lengths_size_ - 1)
+            ? static_cast<offsets_t>(permuted_indices_size_)
+            : output_offsets_[segment_id + 1];
+        const int32_t segment_length = static_cast<int32_t>(output_end - output_start);
+        const offsets_t input_start = input_offsets_[permute_[segment_id]];
 
-    // Calculate segment boundaries
-    const offsets_t output_start = output_offsets_[segment_id];
-    const offsets_t output_end = (segment_id == permuted_lengths_size_ - 1)
-        ? static_cast<offsets_t>(permuted_indices_size_)
-        : output_offsets_[segment_id + 1];
-    const int32_t segment_length = static_cast<int32_t>(output_end - output_start);
-    const offsets_t input_start = input_offsets_[permute_[segment_id]];
-
-    // Copy data using strided access pattern
-    for (int32_t i = tid; i < segment_length; i += threads_per_segment) {
-        permuted_indices_[output_start + i] = indices_[input_start + i];
-        if constexpr (has_weight) {
-            // Copy all columns for this row (supports both 1D and 2D weights)
-            const int64_t input_row = input_start + i;
-            const int64_t output_row = output_start + i;
-            for (int64_t col = 0; col < weight_columns_; ++col) {
-                permuted_weights_[output_row * weight_columns_ + col] =
-                    weights_[input_row * weight_columns_ + col];
+        // Copy data using strided access pattern
+        for (int32_t i = tid; i < segment_length; i += threads_per_segment) {
+            permuted_indices_[output_start + i] = indices_[input_start + i];
+            if constexpr (has_weight) {
+                // Copy all columns for this row (supports both 1D and 2D weights)
+                const int64_t input_row = input_start + i;
+                const int64_t output_row = output_start + i;
+                for (int64_t col = 0; col < weight_columns_; ++col) {
+                    permuted_weights_[output_row * weight_columns_ + col] =
+                        weights_[input_row * weight_columns_ + col];
+                }
             }
         }
     }
@@ -212,9 +212,10 @@ permute_1D_sparse_data_xpu(
     // Phase 1: Allocate and compute permuted_lengths
     at::Tensor permuted_lengths = at::empty({permuted_lengths_size}, lengths.options());
 
-    // Launch lengths permutation kernel
-    constexpr int kLocalSize = 256;
-    const int64_t global_size = ((permuted_lengths_size + kLocalSize - 1) / kLocalSize) * kLocalSize;
+    // Lengths permutation kernel (PERMUTE_1D_LENGTHS)
+    const int64_t local_size =
+        xpu_work_group_size<1>("PERMUTE_1D_LENGTHS", {256})[0];
+    const int64_t global_size = ((permuted_lengths_size + local_size - 1) / local_size) * local_size;
 
     AT_DISPATCH_INDEX_TYPES(
     permute.scalar_type(), "permute_1D_lengths_permute_type", [&] {
@@ -225,7 +226,7 @@ permute_1D_sparse_data_xpu(
                     cgh.parallel_for<Permute1DLengthsKernel<index_t, permute_t>>(
                         sycl::nd_range<1>(
                             sycl::range<1>(global_size),
-                            sycl::range<1>(kLocalSize)
+                            sycl::range<1>(local_size)
                         ),
                         Permute1DLengthsKernel<index_t, permute_t>(
                             permuted_lengths_size,
@@ -256,14 +257,24 @@ permute_1D_sparse_data_xpu(
     at::Tensor permuted_indices = at::empty(permuted_indices_size, indices.options());
     std::optional<at::Tensor> permuted_weights = std::nullopt;
 
-    // Phase 5: Launch data permutation kernel
-    constexpr int32_t kThreadsPerSegment = 64;
-    constexpr int32_t kSegmentsPerBlock = 16;
+    // Phase 5: Launch data permutation kernel (PERMUTE_1D_DATA, in nd_range
+    // order: segments per work-group, then work-items per segment, the
+    // fastest-varying)
+    const auto [segments_per_block, threads_per_segment] =
+        xpu_work_group_size<2>(
+            "PERMUTE_1D_DATA",
+            permute_data_default_geometry(
+                permuted_indices_size, permuted_lengths_size));
 
-    const int64_t num_blocks = (permuted_lengths_size + kSegmentsPerBlock - 1) / kSegmentsPerBlock;
-    sycl::range<2> global_range{static_cast<size_t>(num_blocks * kThreadsPerSegment),
-                                 static_cast<size_t>(kSegmentsPerBlock)};
-    sycl::range<2> local_range{kThreadsPerSegment, kSegmentsPerBlock};
+    // Capped to stay inside DPC++'s int32 work-item limit; the kernel strides
+    // over segments, so a capped grid still covers all of them.
+    const int64_t num_blocks = xpu_cap_grid_dim_x(
+        (permuted_lengths_size + segments_per_block - 1) / segments_per_block,
+        segments_per_block * threads_per_segment);
+    sycl::range<2> global_range{static_cast<size_t>(num_blocks * segments_per_block),
+                                 static_cast<size_t>(threads_per_segment)};
+    sycl::range<2> local_range{static_cast<size_t>(segments_per_block),
+                                static_cast<size_t>(threads_per_segment)};
 
     if (weights.has_value()) {
         // With weights - preserve dimensionality (1D or 2D)

@@ -493,6 +493,11 @@ jobs:
         # sparse-sweep checks each sparse case against CPU before timing it;
         # the timings are not used.
         python -m fbgemm_xpu.bench.sparse_sweep --smoke --output "$RUNNER_TEMP/sparse_sweep_smoke.csv"
+    - name: 'Smoke run TBE inference benchmark'
+      run: |
+        # Checks each INT4/INT8 lookup against CPU before timing; the timings
+        # are not used.
+        python -m fbgemm_xpu.bench.tbe_inference --smoke --output "$RUNNER_TEMP/tbe_inference_smoke.csv"
     - name: 'Smoke run TBE training benchmark'
       run: |
         # Loads the committed workload configs, shrinks them and checks the

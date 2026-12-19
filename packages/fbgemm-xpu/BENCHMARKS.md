@@ -10,6 +10,7 @@ benchmarked, how to run it, and where the committed results are.
 | Jagged operators | `jagged_to_padded_dense`, `jagged_2d_to_dense`, `dense_to_jagged`, `jagged_dense_elementwise_add_jagged_output` | forward and backward | `python -m fbgemm_xpu.bench.jagged_sweep` |
 | TBE training lookups | `dense_embedding_codegen_lookup_function`, `split_embedding_codegen_lookup_rowwise_adagrad_function_pt2` | forward and backward, no-bag, unweighted path | `python -m fbgemm_xpu.bench.tbe_training` |
 | Sparse operators | `asynchronous_complete_cumsum`, `expand_into_jagged_permute`, `permute_1D_sparse_data`, `permute_2D_sparse_data`, `block_bucketize_sparse_features`, `reorder_batched_ad_lengths`, `reorder_batched_ad_indices`, `jagged_index_select_2d_forward` | forward only | `python -m fbgemm_xpu.bench.sparse_sweep` |
+| TBE inference lookups | `int_nbit_split_embedding_codegen_lookup_function` (INT4, INT8) | forward only, no-bag | `python -m fbgemm_xpu.bench.tbe_inference` |
 
 ### Jagged operators
 
@@ -136,6 +137,8 @@ python -m fbgemm_xpu.bench.tbe_training --smoke \
   --output tbe_training_smoke.csv
 python -m fbgemm_xpu.bench.sparse_sweep --smoke \
   --output sparse_sweep_smoke.csv
+python -m fbgemm_xpu.bench.tbe_inference --smoke \
+  --output tbe_inference_smoke.csv
 ```
 
 ### Upstream jagged benchmark
@@ -185,6 +188,7 @@ in `bench/baselines/bmg-b60`.
 | Jagged operators | [jagged_tensor.csv](bench/baselines/bmg-b60/jagged_tensor.csv) | [jagged_tensor.md](bench/baselines/bmg-b60/jagged_tensor.md) |
 | TBE training lookups | [tbe_training.csv](bench/baselines/bmg-b60/tbe_training.csv) | [tbe_training.md](bench/baselines/bmg-b60/tbe_training.md) |
 | Sparse operators | [sparse_ops.csv](bench/baselines/bmg-b60/sparse_ops.csv) | [sparse_ops.md](bench/baselines/bmg-b60/sparse_ops.md) |
+| TBE inference lookups | [tbe_inference.csv](bench/baselines/bmg-b60/tbe_inference.csv) | [tbe_inference.md](bench/baselines/bmg-b60/tbe_inference.md) |
 
 ## Further reading
 

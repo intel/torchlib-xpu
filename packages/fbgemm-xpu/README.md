@@ -124,15 +124,50 @@ See `BENCHMARKS.md` for the benchmarks, how to run them and the committed baseli
   `block_bucketize_sparse_features_inference`. Both kernels return identical
   results.
 
-  - `auto` (default, also when unset or empty): the chunked kernel, which
-    processes chunks of a row in parallel, for at most 8192 rows with a mean
-    row length of at least 128; otherwise the serial kernel, which processes
-    each row with one work-item.
+  - `auto` (default, also when unset or empty): whichever of the two kernels
+    a cost model fitted on an Arc Pro B60 predicts is faster, from the row
+    count, the number of indices and the longest row. The chunked kernel
+    processes chunks of a row in parallel; the serial kernel processes each
+    row with one work-item. The longest row is read back from the device
+    (one synchronisation) only when the row count and the total alone do not
+    decide.
   - `serial`: always the serial kernel.
   - `chunked`: always the chunked kernel.
 
   With `auto` and `chunked`, inputs whose chunk counts would need more than
   128 MiB take the serial kernel. Any other value raises an error.
+
+* `FBGEMM_XPU_WG_<SITE>` sets the work-group size of one kernel launch, for
+  measuring how performance depends on it. Results do not change. Each
+  variable is read once per process; when it is unset or empty, the launch
+  uses its built-in size. The value is `N` for the sites with one dimension
+  and `N0xN1` for those with two, in the launch's `nd_range` order. The total
+  must not exceed the device's maximum work-group size, and a value that is
+  not valid for the site raises an error.
+
+  | `<SITE>` | Operator, kernel | Default |
+  | --- | --- | --- |
+  | `INT_NBIT_LOOKUP` | `int_nbit_split_embedding_codegen_lookup_function`: rows × lanes (four columns each) | by embedding dimension, `256x1` to `8x32` |
+  | `TBE_FWD_SMALL_ROWS` | TBE lookups, forward, D ≤ 32: bags per work-group (32 lanes each) | `16` |
+  | `TBE_FWD_ROWS` | TBE lookups, forward, D > 32: bags per work-group (32 lanes each) | `16` |
+  | `TBE_BWD_WARP_ROWS` | TBE lookups, nobag backward, warp-per-row kernel: rows per work-group (32 lanes each); an explicit value that does not fit in local memory raises an error instead of being reduced | `16` |
+  | `BB_COUNT`, `BB_SCATTER` | `block_bucketize_sparse_features(_inference)`, serial kernel: count, scatter | `256` |
+  | `BB_CHUNK`, `BB_CHUNK_LENGTHS` | the same, chunked kernel: count and scatter (a multiple of 32), lengths | `256` |
+  | `BB_LENGTH_TO_FEATURE` | the same, variable batch sizes per feature | `256` |
+  | `BB_POPULATE_PERMUTE` | `populate_bucketized_permute` | `256` |
+  | `BOUNDS_CHECK_OFFSETS` | `bounds_check_indices`, offsets check | `256` |
+  | `BOUNDS_CHECK_INDICES` | `bounds_check_indices`, indices check: bags × lanes | `8x32` |
+  | `REORDER_AD_LENGTHS` | `reorder_batched_ad_lengths`: rows × lanes | by mean segment length, `16x16` to `1x256` |
+  | `REORDER_AD_INDICES` | `reorder_batched_ad_indices`: rows × lanes | `32x32` on a device whose maximum work-group size is 1024 |
+  | `REORDER_AD_NARROW_BROADCAST`, `REORDER_AD_NARROW_BATCHED` | `reorder_batched_ad_indices`, broadcast with T ≤ 320 and B = 1 or 1 < B < 64 (a multiple of 32) | `512` |
+  | `PERMUTE_1D_LENGTHS`, `PERMUTE_2D_LENGTHS` | `permute_1D_sparse_data`, `permute_2D_sparse_data`: lengths | `256` |
+  | `PERMUTE_1D_DATA` | `permute_1D_sparse_data`: segments × work-items per segment | by mean segment length, `16x16` to `1x256` |
+  | `PERMUTE_2D_DATA` | `permute_2D_sparse_data`, `permute_2D_sparse_preallocated_out`: segments × work-items per segment | by mean segment length, `16x16` to `1x256` |
+  | `EXPAND_JAGGED_PERMUTE` | `expand_into_jagged_permute`: segments × work-items per segment | by mean segment length, `16x16` to `1x256` |
+  | `JAGGED_INDEX_SELECT` | `jagged_index_select_2d_forward`: rows × lanes per row | `256/L`×`L` with `L` = columns rounded up to a power of two, at most 16 up to 128 columns and 32 above |
+  | `JAGGED_ROWS` | jagged ↔ dense operators and `jagged_dense_elementwise_*`: rows per work-group (the lanes follow the embedding dimension) | `32` |
+  | `JAGGED_OPT_SEARCH`, `JAGGED_OPT_GATHER` | the same, FP16 jagged-output fast path: row search, gather (rows × lanes) | `1024`, `16x16` |
+  | `INVERT_PERMUTE` | `invert_permute` | `256` |
 
 ## Known limitations
 

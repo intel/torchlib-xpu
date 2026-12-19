@@ -1044,8 +1044,8 @@ private:
 
 static constexpr int64_t kThreads = 256;
 
-static int64_t grid_size(int64_t n) {
-    return (n + kThreads - 1) / kThreads;
+static int64_t grid_size(int64_t n, int64_t threads) {
+    return (n + threads - 1) / threads;
 }
 
 // Exclusive cumsum returning tensor of size N (no +1, C-style exclusive scan)
@@ -1131,13 +1131,19 @@ static void block_bucketize_chunked_xpu(
     }
     const int64_t lengths_sum = indices_contig.numel();
     const int64_t max_chunks = chunked_max_chunks(lengths_sum, lengths_size);
-    const int64_t sg_per_group = kThreads / kChunkSize;
+    // Work-group sizes: BB_CHUNK covers the count and scatter kernels, which
+    // share one range and need whole kChunkSize-wide sub-groups.
+    const int64_t chunk_threads =
+        xpu_work_group_size<1>("BB_CHUNK", {kThreads}, 1, kChunkSize)[0];
+    const int64_t length_threads =
+        xpu_work_group_size<1>("BB_CHUNK_LENGTHS", {kThreads})[0];
+    const int64_t sg_per_group = chunk_threads / kChunkSize;
     const int64_t chunk_groups = xpu_cap_grid_dim_x(
-        div_round_up(max_chunks, sg_per_group), kThreads);
+        div_round_up(max_chunks, sg_per_group), chunk_threads);
     const int64_t length_groups = xpu_cap_grid_dim_x(
-        grid_size(lengths_size * my_size), kThreads);
+        grid_size(lengths_size * my_size, length_threads), length_threads);
     const sycl::nd_range<1> chunk_range(
-        sycl::range<1>(chunk_groups * kThreads), sycl::range<1>(kThreads));
+        sycl::range<1>(chunk_groups * chunk_threads), sycl::range<1>(chunk_threads));
 
     const auto chunk_offsets = fbgemm_xpu::local_complete_cumsum_xpu(
         at::div(lengths_contig + (kChunkSize - 1), kChunkSize, "floor"));
@@ -1185,8 +1191,8 @@ static void block_bucketize_chunked_xpu(
                     queue.submit([&](sycl::handler& cgh) {
                         cgh.parallel_for<BlockBucketizeChunkLengthsKernel<offset_t>>(
                             sycl::nd_range<1>(
-                                sycl::range<1>(length_groups * kThreads),
-                                sycl::range<1>(kThreads)),
+                                sycl::range<1>(length_groups * length_threads),
+                                sycl::range<1>(length_threads)),
                             BlockBucketizeChunkLengthsKernel<offset_t>(
                                 lengths_size, my_size,
                                 chunk_offsets.data_ptr<offset_t>(),
@@ -1362,7 +1368,10 @@ _block_bucketize_sparse_features_xpu(
         at::Tensor bso = xpu_excl_cumsum(bsf_contig);
 
         sycl::queue& q = c10::xpu::getCurrentXPUStream().queue();
-        const int64_t groups = xpu_cap_grid_dim_x(grid_size(max_B * T), kThreads);
+        const int64_t feature_threads =
+            xpu_work_group_size<1>("BB_LENGTH_TO_FEATURE", {kThreads})[0];
+        const int64_t groups = xpu_cap_grid_dim_x(
+            grid_size(max_B * T, feature_threads), feature_threads);
 
         AT_DISPATCH_INDEX_TYPES(
             lengths.scalar_type(), "populate_len_to_feat", [&] {
@@ -1370,7 +1379,8 @@ _block_bucketize_sparse_features_xpu(
                 q.submit([&](sycl::handler& cgh) {
                     cgh.parallel_for<PopulateLengthToFeatureIdxKernel<offset_t>>(
                         sycl::nd_range<1>(
-                            sycl::range<1>(groups * kThreads), sycl::range<1>(kThreads)),
+                            sycl::range<1>(groups * feature_threads),
+                            sycl::range<1>(feature_threads)),
                         PopulateLengthToFeatureIdxKernel<offset_t>(
                             max_B, T,
                             bsf_contig.data_ptr<offset_t>(),
@@ -1381,7 +1391,12 @@ _block_bucketize_sparse_features_xpu(
     }
 
     sycl::queue& queue = c10::xpu::getCurrentXPUStream().queue();
-    const int64_t gs = grid_size(lengths_size) * kThreads;
+    // Serial path: one work-item per row for the count kernel (BB_COUNT) and
+    // for the scatter kernels (BB_SCATTER).
+    const int64_t count_threads = xpu_work_group_size<1>("BB_COUNT", {kThreads})[0];
+    const int64_t count_gs = grid_size(lengths_size, count_threads) * count_threads;
+    const int64_t scatter_threads = xpu_work_group_size<1>("BB_SCATTER", {kThreads})[0];
+    const int64_t scatter_gs = grid_size(lengths_size, scatter_threads) * scatter_threads;
 
     if (use_chunked_block_bucketize(indices.numel(), lengths_size, my_size)) {
         const int64_t lengths_sum = indices.numel();
@@ -1421,7 +1436,8 @@ _block_bucketize_sparse_features_xpu(
                 indices.scalar_type(), "block_bucketize_lengths_xpu_2", [&] {
                     queue.submit([&](sycl::handler& cgh) {
                         cgh.parallel_for<BlockBucketizeCountKernel<offset_t, index_t>>(
-                            sycl::nd_range<1>(sycl::range<1>(gs), sycl::range<1>(kThreads)),
+                            sycl::nd_range<1>(
+                                sycl::range<1>(count_gs), sycl::range<1>(count_threads)),
                             BlockBucketizeCountKernel<offset_t, index_t>(
                                 lengths_size, B, my_size,
                                 offsets.data_ptr<offset_t>() + 1, // +1: skip leading 0
@@ -1466,8 +1482,8 @@ _block_bucketize_sparse_features_xpu(
                                         true, bp, rbm,                          \
                                         offset_t, index_t, scalar_t>>(         \
                                     sycl::nd_range<1>(                          \
-                                        sycl::range<1>(gs),                    \
-                                        sycl::range<1>(kThreads)),              \
+                                        sycl::range<1>(scatter_gs),             \
+                                        sycl::range<1>(scatter_threads)),       \
                                     BlockBucketizeScatterSeqKernel<             \
                                         true, bp, rbm,                          \
                                         offset_t, index_t, scalar_t>(          \
@@ -1512,8 +1528,8 @@ _block_bucketize_sparse_features_xpu(
                                 false, bp, rbm,                                 \
                                 offset_t, index_t, NoWeightT>>(           \
                             sycl::nd_range<1>(                                  \
-                                sycl::range<1>(gs),                            \
-                                sycl::range<1>(kThreads)),                     \
+                                sycl::range<1>(scatter_gs),                     \
+                                sycl::range<1>(scatter_threads)),               \
                             BlockBucketizeScatterSeqKernel<                     \
                                 false, bp, rbm,                                 \
                                 offset_t, index_t, NoWeightT>(            \
@@ -1560,8 +1576,8 @@ _block_bucketize_sparse_features_xpu(
                                         true, bp,                               \
                                         offset_t, index_t, scalar_t>>(         \
                                     sycl::nd_range<1>(                          \
-                                        sycl::range<1>(gs),                    \
-                                        sycl::range<1>(kThreads)),              \
+                                        sycl::range<1>(scatter_gs),             \
+                                        sycl::range<1>(scatter_threads)),       \
                                     BlockBucketizeScatterPooledKernel<          \
                                         true, bp,                               \
                                         offset_t, index_t, scalar_t>(          \
@@ -1604,8 +1620,8 @@ _block_bucketize_sparse_features_xpu(
                                 false, bp,                                      \
                                 offset_t, index_t, NoWeightT>>(           \
                             sycl::nd_range<1>(                                  \
-                                sycl::range<1>(gs),                            \
-                                sycl::range<1>(kThreads)),                     \
+                                sycl::range<1>(scatter_gs),                     \
+                                sycl::range<1>(scatter_threads)),               \
                             BlockBucketizeScatterPooledKernel<                  \
                                 false, bp,                                      \
                                 offset_t, index_t, NoWeightT>(            \
@@ -1796,7 +1812,9 @@ static at::Tensor populate_bucketized_permute_xpu(
 
     const int64_t lengths_size = lengths.numel();
     sycl::queue& queue = c10::xpu::getCurrentXPUStream().queue();
-    const int64_t gs = grid_size(lengths_size) * kThreads;
+    const int64_t threads =
+        xpu_work_group_size<1>("BB_POPULATE_PERMUTE", {kThreads})[0];
+    const int64_t gs = grid_size(lengths_size, threads) * threads;
 
     AT_DISPATCH_INDEX_TYPES(
         lengths.scalar_type(), "populate_bucketized_permute_xpu_1", [&] {
@@ -1807,7 +1825,7 @@ static at::Tensor populate_bucketized_permute_xpu(
                 [&] {
                     queue.submit([&](sycl::handler& cgh) {
                         cgh.parallel_for<PopulateBucketizedPermuteKernel<offset_t, index_t>>(
-                            sycl::nd_range<1>(sycl::range<1>(gs), sycl::range<1>(kThreads)),
+                            sycl::nd_range<1>(sycl::range<1>(gs), sycl::range<1>(threads)),
                             PopulateBucketizedPermuteKernel<offset_t, index_t>(
                                 lengths_contig->data_ptr<offset_t>(),
                                 offsets_excl.data_ptr<offset_t>(),

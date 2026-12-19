@@ -5,7 +5,10 @@
 
 It times the XPU sparse operators driven by the cases of upstream FBGEMM's
 ``fbgemm_gpu/bench/sparse_ops_benchmark.py`` (v1.10.0), at the shapes of
-those cases' defaults. Each case is checked against FBGEMM's CPU kernel for
+those cases' defaults, followed by rows at other shapes (a family's
+``shapes``) and by the operators of the inference path that upstream does not
+time: ``bounds_check_indices`` and ``block_bucketize_sparse_features_inference``.
+Each case is checked against FBGEMM's CPU kernel for
 the same operator before it is timed, so an incorrect result cannot be
 recorded as a fast one. Run it with::
 
@@ -64,7 +67,6 @@ SKIPPED: dict[str, str] = {
     "asynchronous_exclusive_cumsum": "no upstream case in isolation; not on a hot path of the DLRM v3 XPU workload",
     "invert_permute": "no upstream case; not on a hot path of the DLRM v3 XPU workload",
     "populate_bucketized_permute": "no upstream case; not on a hot path of the DLRM v3 XPU workload",
-    "block_bucketize_sparse_features_inference": "no upstream case; not on a hot path of the DLRM v3 XPU workload",
     "get_infos_metadata": "no upstream case; not on a hot path of the DLRM v3 XPU workload",
     "permute_2D_sparse_preallocated_out": "no upstream case; permute_2D_sparse_data, which is timed, runs its kernel without preallocated outputs",
 }
@@ -122,6 +124,27 @@ class SparseFamily:
         default_factory=lambda: [("", {})]
     )
     nbytes: Callable[[tuple, Any], int] = _all_bytes
+    # Extra rows at other shapes, as (suffix, overrides of ``full``, overrides
+    # of ``smoke``). Each is built on the first variant only, so the rows of
+    # ``variants`` stay as they were when a shape is added.
+    shapes: list[tuple[str, dict[str, Any], dict[str, Any]]] = field(
+        default_factory=list
+    )
+    # The operator updates its inputs in place instead of returning outputs:
+    # the inputs of both devices are compared after the call.
+    inplace: bool = False
+
+    def cases(self, smoke: bool) -> list[tuple[str, dict[str, Any]]]:
+        """The rows of this family: a name suffix and the shape for each."""
+        base = self.smoke if smoke else self.full
+        first_suffix, first = self.variants[0]
+        return [(suffix, {**base, **variant}) for suffix, variant in self.variants] + [
+            (
+                first_suffix + suffix,
+                {**base, **first, **(smoke_shape if smoke else full_shape)},
+            )
+            for suffix, full_shape, smoke_shape in self.shapes
+        ]
 
 
 def _cumsum_2d(p: dict[str, Any]) -> tuple[tuple, dict[str, Any]]:
@@ -190,7 +213,10 @@ def _permute_sparse_data(p: dict[str, Any]) -> tuple[tuple, dict[str, Any]]:
     indices = torch.rand(total, dtype=p["dtype"])
     weights = torch.rand(total) if p["weighted"] else None
     permute = _shuffled(p["num_segments"], torch.int32)
-    return (permute, lengths, indices, weights, None), {
+    # permuted_lengths_sum lets the operator skip reading the permuted
+    # lengths back to the host to size its output.
+    permuted_lengths_sum = total if p.get("with_sum") else None
+    return (permute, lengths, indices, weights, permuted_lengths_sum), {
         "dtype": p["dtype"],
         "index_dtype": lengths_dtype,
         "batch_size": p.get("batch_size", ""),
@@ -230,7 +256,7 @@ def _block_bucketize(p: dict[str, Any]) -> tuple[tuple, dict[str, Any]]:
     bucket_pos = torch.tensor(
         [j * bucket_size for j in range(p["bucket_num"] + 1)], dtype=dtype
     )
-    pos = [bucket_pos] * num_features if p["uneven"] else None
+    pos = [bucket_pos] * num_features if p.get("uneven") else None
     args = (
         torch.tensor(lengths, dtype=dtype),
         indices,
@@ -249,6 +275,72 @@ def _block_bucketize(p: dict[str, Any]) -> tuple[tuple, dict[str, Any]]:
         "num_segments": lengths_num,
         "total_lengths": indices_num,
     }
+
+
+def _block_bucketize_inference(p: dict[str, Any]) -> tuple[tuple, dict[str, Any]]:
+    # The inference operator takes return_bucket_mapping after
+    # block_bucketize_pos. It is set with `sequence`, the only mode that fills
+    # the mapping, as TorchRec row-wise sharding calls it.
+    args, columns = _block_bucketize(p)
+    return (*args, p["sequence"]), columns
+
+
+def _bounds_check(p: dict[str, Any]) -> tuple[tuple, dict[str, Any]]:
+    # The check TBE runs on every lookup: num_tables tables of batch_size bags
+    # whose lengths are uniform in [0, 2 * mean_len]. A thousandth of the
+    # indices, at least one, are out of range, half of them negative, so the
+    # in-place fix and the warning count are compared as well; they happen on
+    # the first call only, and every timed call sees valid indices.
+    index_t, num_tables, batch_size = (
+        p["index_dtype"],
+        p["num_tables"],
+        p["batch_size"],
+    )
+    lengths = torch.randint(0, 2 * p["mean_len"] + 1, (num_tables * batch_size,))
+    offsets = torch.ops.fbgemm.asynchronous_complete_cumsum(lengths).to(index_t)
+    total = int(lengths.sum())
+    indices = torch.randint(0, p["rows"], (total,), dtype=index_t)
+    bad = torch.randperm(total)[: max(1, total // 1000)]
+    indices[bad] = torch.where(
+        torch.arange(bad.numel()) % 2 == 0,
+        torch.tensor(-1, dtype=index_t),
+        torch.tensor(p["rows"], dtype=index_t),
+    )
+    rows_per_table = torch.full((num_tables,), p["rows"], dtype=torch.int64)
+    warning = torch.zeros(1, dtype=torch.int64)
+    # bounds_check_mode 1 is WARNING.
+    args = (rows_per_table, indices, offsets, 1, warning)
+    return args, {
+        "index_dtype": index_t,
+        "batch_size": batch_size,
+        "num_segments": num_tables,
+        "max_len": p["mean_len"],
+        "total_lengths": total,
+    }
+
+
+def _bounds_check_op(
+    rows_per_table: torch.Tensor,
+    indices: torch.Tensor,
+    offsets: torch.Tensor,
+    mode: int,
+    warning: torch.Tensor,
+) -> None:
+    torch.ops.fbgemm.bounds_check_indices(
+        rows_per_table,
+        indices,
+        offsets,
+        mode,
+        warning,
+        None,
+        None,
+        -1,
+        None,
+        -1,
+        -1,
+        1,
+        False,
+    )
 
 
 def _ad_lengths(p: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor, int]:
@@ -426,8 +518,70 @@ _PERMUTE_VARIANTS = _product(
 )
 _DEVICE_FULL = {"world_size": 128, "num_tables": 10, "min_len": 10000, "max_len": 20000}
 _DEVICE_SMOKE = {"world_size": 4, "num_tables": 2, "min_len": 10, "max_len": 20}
+# Fewer, longer segments and more, shorter ones than the default's 1280
+# segments of 10k to 20k.
+_DEVICE_SHAPES = [
+    ("_seg20", {"world_size": 2}, {"world_size": 2}),
+    (
+        "_seg10240",
+        {"world_size": 1024, "min_len": 100, "max_len": 200},
+        {"world_size": 8},
+    ),
+    (
+        "_seg81920",
+        {"world_size": 8192, "min_len": 10, "max_len": 20},
+        {"world_size": 16},
+    ),
+]
+# Batch-1 inference (a few long rows), and the row counts either side of the
+# serial/chunked selection rule of block_bucketize: at most 8192 rows, and a
+# mean row length of at least 128, takes the chunked kernels. Rows are
+# normally distributed around the mean length, so the first is a few long rows
+# and the others near-uniform ones. batch_size is the number of features.
+_BUCKETIZE_SHAPES = [
+    (
+        "_batch1",
+        {"batch_size": 14, "lengths_num": 14, "indices_num": 234500, "bucket_num": 8},
+        {"batch_size": 2, "lengths_num": 2, "indices_num": 64},
+    ),
+    (
+        "_rows8k_len256",
+        {"batch_size": 2048, "lengths_num": 8192, "indices_num": 8192 * 256},
+        {"batch_size": 4, "lengths_num": 8, "indices_num": 8 * 40},
+    ),
+    (
+        "_rows53k_len128",
+        {"batch_size": 2048, "lengths_num": 53248, "indices_num": 53248 * 128},
+        {"batch_size": 4, "lengths_num": 12, "indices_num": 12 * 40},
+    ),
+]
+_BUCKETIZE_FULL = {
+    "row_size": 2560000,
+    "batch_size": 2048,
+    "indices_num": 300000,
+    "lengths_num": 300000,
+    "bucket_num": 16,
+}
+_BUCKETIZE_SMOKE = {
+    "row_size": 1000,
+    "batch_size": 4,
+    "indices_num": 64,
+    "lengths_num": 32,
+    "bucket_num": 4,
+}
 _AD_FULL = {"batch_size": 8192, "table_size": 20, "length": 50, "num_ads": 100}
 _AD_SMOKE = {"batch_size": 4, "table_size": 3, "length": 5, "num_ads": 2}
+# Ads inference: one request ranking many ads, many requests of few ads, and
+# long per-ad rows.
+_AD_SHAPES = [
+    ("_b1_ads512", {"batch_size": 1, "num_ads": 512}, {"batch_size": 1}),
+    ("_b64_ads16", {"batch_size": 64, "num_ads": 16}, {"batch_size": 5}),
+    (
+        "_b64_len500",
+        {"batch_size": 64, "length": 500},
+        {"batch_size": 5, "length": 9},
+    ),
+]
 
 # Full shapes are the defaults of the upstream case at v1.10.0, except
 # permute_2d_sparse_data's batch_size, 32 instead of 128: upstream's default
@@ -446,6 +600,7 @@ SPARSE_FAMILIES: dict[str, SparseFamily] = {
         build=_expand_into_jagged_permute,
         full=_DEVICE_FULL,
         smoke=_DEVICE_SMOKE,
+        shapes=_DEVICE_SHAPES,
     ),
     "asynchronous_complete_cumsum": SparseFamily(
         op=torch.ops.fbgemm.asynchronous_complete_cumsum,
@@ -459,6 +614,20 @@ SPARSE_FAMILIES: dict[str, SparseFamily] = {
         full={"num_segments": 100, "max_len": 10000, "emb_dim": 256},
         smoke={"num_segments": 4, "max_len": 8, "emb_dim": 2},
         variants=_PERMUTE_VARIANTS,
+        shapes=[
+            ("_with_sum", {"with_sum": True}, {"with_sum": True}),
+            ("_seg10", {"num_segments": 10}, {"num_segments": 2}),
+            (
+                "_seg1000",
+                {"num_segments": 1000, "max_len": 1000},
+                {"num_segments": 8},
+            ),
+            (
+                "_short",
+                {"num_segments": 4096, "max_len": 16, "emb_dim": 16},
+                {"num_segments": 16},
+            ),
+        ],
     ),
     "permute_2d_sparse_data": SparseFamily(
         op=torch.ops.fbgemm.permute_2D_sparse_data,
@@ -466,35 +635,48 @@ SPARSE_FAMILIES: dict[str, SparseFamily] = {
         full={"num_segments": 40, "batch_size": 32, "max_len": 2000, "emb_dim": 256},
         smoke={"num_segments": 4, "batch_size": 3, "max_len": 8, "emb_dim": 2},
         variants=_PERMUTE_VARIANTS,
+        shapes=[
+            ("_with_sum", {"with_sum": True}, {"with_sum": True}),
+            ("_t8_b256", {"num_segments": 8, "batch_size": 256}, {"batch_size": 5}),
+            ("_t200_b8", {"num_segments": 200, "batch_size": 8}, {"num_segments": 9}),
+            (
+                "_short",
+                {"num_segments": 40, "batch_size": 1024, "max_len": 8, "emb_dim": 16},
+                {"batch_size": 7},
+            ),
+        ],
     ),
     "block_bucketize_sparse_features": SparseFamily(
         op=torch.ops.fbgemm.block_bucketize_sparse_features,
         build=_block_bucketize,
-        full={
-            "row_size": 2560000,
-            "batch_size": 2048,
-            "indices_num": 300000,
-            "lengths_num": 300000,
-            "bucket_num": 16,
-        },
-        smoke={
-            "row_size": 1000,
-            "batch_size": 4,
-            "indices_num": 64,
-            "lengths_num": 32,
-            "bucket_num": 4,
-        },
+        full=_BUCKETIZE_FULL,
+        smoke=_BUCKETIZE_SMOKE,
         variants=_product(
             _dtypes("index_dtype", torch.int32, torch.int64),
             _flag("sequence", "_sequence"),
             _flag("uneven", "_uneven"),
         ),
+        shapes=_BUCKETIZE_SHAPES,
+    ),
+    # The inference operator, which TorchRec row-wise sharding calls with a
+    # batch of 1. Not timed by upstream.
+    "block_bucketize_sparse_features_inference": SparseFamily(
+        op=torch.ops.fbgemm.block_bucketize_sparse_features_inference,
+        build=_block_bucketize_inference,
+        full=_BUCKETIZE_FULL,
+        smoke=_BUCKETIZE_SMOKE,
+        variants=_product(
+            _dtypes("index_dtype", torch.int32, torch.int64),
+            _flag("sequence", "_sequence"),
+        ),
+        shapes=_BUCKETIZE_SHAPES,
     ),
     "reorder_batched_ad_lengths": SparseFamily(
         op=torch.ops.fbgemm.reorder_batched_ad_lengths,
         build=_reorder_lengths,
         full=_AD_FULL,
         smoke=_AD_SMOKE,
+        shapes=_AD_SHAPES,
     ),
     "reorder_batched_ad_indices": SparseFamily(
         op=torch.ops.fbgemm.reorder_batched_ad_indices,
@@ -505,6 +687,7 @@ SPARSE_FAMILIES: dict[str, SparseFamily] = {
             _dtypes("dtype", torch.float32, torch.int64),
             _dtypes("itype", torch.int32, torch.int64),
         ),
+        shapes=_AD_SHAPES,
     ),
     "reorder_batched_ad_indices_skew": SparseFamily(
         op=torch.ops.fbgemm.reorder_batched_ad_indices,
@@ -549,6 +732,56 @@ SPARSE_FAMILIES: dict[str, SparseFamily] = {
             _dtypes("index_dtype", torch.int32, torch.int64),
         ),
         nbytes=_jagged_index_select_bytes,
+        # Short rows of few columns, and long rows of many.
+        shapes=[
+            (
+                "_short_rows",
+                {"max_seq_length": 8, "batch_size": 65536, "num_cols": 128},
+                {"max_seq_length": 3},
+            ),
+            (
+                "_cols16",
+                {"max_seq_length": 64, "batch_size": 16384, "num_cols": 16},
+                {"num_cols": 2},
+            ),
+            (
+                "_long_rows",
+                {
+                    "max_seq_length": 4000,
+                    "batch_size": 256,
+                    "num_cols": 256,
+                    "num_jagged_tensor_rows": 512,
+                    "num_zero_padding": 64,
+                },
+                {"max_seq_length": 12},
+            ),
+        ],
+    ),
+    # TBE runs this on every lookup; it is not timed by upstream.
+    "bounds_check_indices": SparseFamily(
+        op=_bounds_check_op,
+        build=_bounds_check,
+        full={"num_tables": 20, "batch_size": 2048, "mean_len": 20, "rows": 1000000},
+        smoke={"num_tables": 3, "batch_size": 4, "mean_len": 5, "rows": 100},
+        variants=_dtypes("index_dtype", torch.int32, torch.int64),
+        shapes=[
+            (
+                "_b1_long",
+                {"batch_size": 1, "mean_len": 4096},
+                {"batch_size": 1, "mean_len": 40},
+            ),
+            (
+                "_t8_b4096_l4",
+                {"num_tables": 8, "batch_size": 4096, "mean_len": 4},
+                {"num_tables": 2},
+            ),
+            (
+                "_t100_b512_l64",
+                {"num_tables": 100, "batch_size": 512, "mean_len": 64},
+                {"num_tables": 4},
+            ),
+        ],
+        inplace=True,
     ),
 }
 
@@ -571,6 +804,9 @@ def check_against_cpu(
         )
     for k, (o_xpu, o_cpu) in enumerate(zip(outs_xpu, outs_cpu)):
         assert_close_chunked(o_xpu.cpu(), o_cpu, f"{name} output {k}")
+    if family.inplace:
+        for k, (a_xpu, a_cpu) in enumerate(zip(_tensors(xpu_args), _tensors(args))):
+            assert_close_chunked(a_xpu.cpu(), a_cpu, f"{name} input {k} after the call")
     return out_xpu
 
 
@@ -617,13 +853,11 @@ def sparse_sweep(
     )
     rows = []
     for name, family in sweep_families.items():
-        for suffix, variant in family.variants:
+        for suffix, params in family.cases(smoke):
             # Seeded per row, so a run of some families reproduces their rows.
             torch.manual_seed(seed)
             random.seed(seed)
-            args, columns = family.build(
-                {**(family.smoke if smoke else family.full), **variant}
-            )
+            args, columns = family.build(params)
             xpu_args = tuple(_to_xpu(a) for a in args)
             out = check_against_cpu(name + suffix, family, args, xpu_args)
             del args

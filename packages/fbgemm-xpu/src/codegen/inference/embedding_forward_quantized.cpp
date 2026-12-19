@@ -50,6 +50,7 @@
 
 #include "gen_embedding_forward_int4_nobag.h"
 #include "gen_embedding_forward_int8_nobag.h"
+#include "fbgemm_utils/utils.h"
 
 namespace fbgemm_xpu {
 namespace {
@@ -76,13 +77,14 @@ void check_empty(const std::optional<at::Tensor>& tensor, std::string_view name)
 template <typename index_t, typename output_t>
 void launch(sycl::queue& queue, int64_t weight_type, const uint8_t* weights,
             const index_t* indices, output_t* output, int64_t begin, int64_t end,
-            int64_t dimension, int64_t row_stride, int64_t storage_rows, int32_t* error) {
+            int64_t dimension, int64_t row_stride, int64_t storage_rows, int32_t* error,
+            int64_t work_group_size) {
     if (weight_type == 3) {
         lookup_int4_nobag(queue, weights, indices, output, begin, end, dimension, row_stride,
-                          storage_rows, error);
+                          storage_rows, error, work_group_size);
     } else {
         lookup_int8_nobag(queue, weights, indices, output, begin, end, dimension, row_stride,
-                          storage_rows, error);
+                          storage_rows, error, work_group_size);
     }
 }
 
@@ -221,6 +223,7 @@ at::Tensor int_nbit_lookup(
     }
     auto error = at::zeros({1}, dev_weights.options().dtype(at::kInt));
     auto* error_ptr = error.mutable_data_ptr<int32_t>();
+    const int64_t work_group_size = xpu_work_group_size<1>("INT_NBIT_LOOKUP", {256})[0];
     AT_DISPATCH_INDEX_TYPES(indices.scalar_type(), "int_nbit_lookup_xpu", [&] {
         for (int64_t table = 0; table < tables; ++table) {
             const auto* weights = dev_weights.const_data_ptr<uint8_t>() + starts[table];
@@ -229,13 +232,16 @@ at::Tensor int_nbit_lookup(
             const int64_t end = boundaries[(table + 1) * batches];
             if (output_type == at::kFloat) {
                 launch(queue, types[table], weights, input, output.mutable_data_ptr<float>(),
-                       begin, end, dimension, strides[table], storage_rows[table], error_ptr);
+                       begin, end, dimension, strides[table], storage_rows[table], error_ptr,
+                       work_group_size);
             } else if (output_type == at::kHalf) {
                 launch(queue, types[table], weights, input, output.mutable_data_ptr<at::Half>(),
-                       begin, end, dimension, strides[table], storage_rows[table], error_ptr);
+                       begin, end, dimension, strides[table], storage_rows[table], error_ptr,
+                       work_group_size);
             } else {
                 launch(queue, types[table], weights, input, output.mutable_data_ptr<at::BFloat16>(),
-                       begin, end, dimension, strides[table], storage_rows[table], error_ptr);
+                       begin, end, dimension, strides[table], storage_rows[table], error_ptr,
+                       work_group_size);
             }
         }
     });

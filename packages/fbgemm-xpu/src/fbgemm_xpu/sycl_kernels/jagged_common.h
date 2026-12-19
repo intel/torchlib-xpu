@@ -569,7 +569,11 @@ inline JaggedLaunchConfig check_shape_and_partition_(
     // second trip round the loop.
     const int64_t threads_x = std::max<int64_t>(
         1, std::min<int64_t>(kWarpSize, div_round_up(inner_dense_size, 2)));
-    const int64_t threads_y = static_cast<int64_t>(kMaxThreads) / kWarpSize;
+    // JAGGED_ROWS overrides the rows per work-group of every consumer of this
+    // config; threads_x stays derived from the inner dense size.
+    const int64_t threads_y = xpu_work_group_size<1>(
+        "JAGGED_ROWS", {static_cast<int64_t>(kMaxThreads) / kWarpSize},
+        threads_x)[0];
 
     // The work-group count is capped so the flattened work-item
     // count of the launch fits in an int32_t. CUDA leaves blocks.x uncapped
@@ -1349,10 +1353,11 @@ void jagged_dense_elementwise_jagged_output_opt_(
                 // Binary search. matches_opt() already verified that the
                 // (B + 1) staged offsets fit in local memory.
                 {
-                    constexpr int64_t kThreadsBs =
-                        static_cast<int64_t>(kMaxThreads);
+                    const int64_t threads_bs = xpu_work_group_size<1>(
+                        "JAGGED_OPT_SEARCH",
+                        {static_cast<int64_t>(kMaxThreads)})[0];
                     const int64_t blocks_bs =
-                        std::max<int64_t>(1, div_round_up(nnz, kThreadsBs));
+                        std::max<int64_t>(1, div_round_up(nnz, threads_bs));
 
                     using SearchKernelT =
                         JaggedDenseDenseElementwiseJaggedOutputOptSearchKernel<
@@ -1362,8 +1367,8 @@ void jagged_dense_elementwise_jagged_output_opt_(
                             sycl::range<1>(B + 1), cgh);
                         cgh.parallel_for<SearchKernelT>(
                             sycl::nd_range<1>(
-                                sycl::range<1>(blocks_bs * kThreadsBs),
-                                sycl::range<1>(kThreadsBs)),
+                                sycl::range<1>(blocks_bs * threads_bs),
+                                sycl::range<1>(threads_bs)),
                             SearchKernelT(
                                 offsets_contig.packed_accessor32<
                                     index_t,
@@ -1381,10 +1386,10 @@ void jagged_dense_elementwise_jagged_output_opt_(
 
                 // Gather kernel. CUDA: threads (16, 16), blocks (1, ...).
                 {
-                    constexpr int64_t kThreadsY = 16;
-                    constexpr int64_t kThreadsX = 16;
+                    const auto [threads_y, threads_x] = xpu_work_group_size<2>(
+                        "JAGGED_OPT_GATHER", {16, 16});
                     int64_t blocks_y =
-                        std::max<int64_t>(1, div_round_up(nnz, kThreadsY));
+                        std::max<int64_t>(1, div_round_up(nnz, threads_y));
                     if (blocks_y > kJaggedMaxGroups) {
                         blocks_y = kJaggedMaxGroups;
                     }
@@ -1396,8 +1401,8 @@ void jagged_dense_elementwise_jagged_output_opt_(
                     queue.submit([&](sycl::handler& cgh) {
                         cgh.parallel_for<GatherKernelT>(
                             sycl::nd_range<2>(
-                                sycl::range<2>(blocks_y * kThreadsY, kThreadsX),
-                                sycl::range<2>(kThreadsY, kThreadsX)),
+                                sycl::range<2>(blocks_y * threads_y, threads_x),
+                                sycl::range<2>(threads_y, threads_x)),
                             GatherKernelT(
                                 output_values.packed_accessor32<
                                     c10::Half,

@@ -119,15 +119,17 @@ void lookup_int{{ bit_rate }}_nobag(
     int64_t dimension,
     int64_t row_stride,
     int64_t storage_rows,
-    int32_t* error) {
+    int32_t* error,
+    int64_t work_group_size) {
     const int64_t elements = (end - begin) * dimension;
     if (elements == 0) {
         return;
     }
     const int64_t work_items = std::min<int64_t>(
-        ((elements + 255) / 256) * 256, 4096 * 256);
+        ((elements + work_group_size - 1) / work_group_size) * work_group_size,
+        4096 * work_group_size);
     queue.parallel_for<LookupInt{{ bit_rate }}NobagKernel<index_t, output_t>>(
-        sycl::nd_range<1>(sycl::range<1>(work_items), sycl::range<1>(256)),
+        sycl::nd_range<1>(sycl::range<1>(work_items), sycl::range<1>(work_group_size)),
         LookupInt{{ bit_rate }}NobagKernel<index_t, output_t>(
             weights, indices, output, begin, dimension, row_stride,
             storage_rows, error, elements, work_items));

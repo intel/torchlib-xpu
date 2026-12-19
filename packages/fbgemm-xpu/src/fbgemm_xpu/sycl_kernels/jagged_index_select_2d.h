@@ -24,7 +24,7 @@
 //
 // DESCRIPTION:
 //   Performs 2D index selection on jagged tensors with offset-based indexing.
-//   Uses binary search to locate source sequences and block-strided copying
+//   Uses binary search to locate source sequences and lane-strided copying
 //   for columns.
 //
 ////////////////////////////////////////////////////////////////////////////////
@@ -52,7 +52,7 @@ namespace fbgemm_xpu {
 // DESCRIPTION:
 //   Copies sequences from input jagged tensor based on indices specified in
 //   the indices tensor to an output jagged tensor. Uses binary search to
-//   locate source sequences and block-strided copying for columns.
+//   locate source sequences and lane-strided copying for columns.
 //
 ////////////////////////////////////////////////////////////////////////////////
 template <typename index_t, typename offset_t, typename scalar_t>
@@ -76,7 +76,7 @@ public:
           num_output_rows_(num_output_rows),
           num_cols_(num_cols) {}
 
-    void operator()(sycl::nd_item<1> item) const;
+    void operator()(sycl::nd_item<2> item) const;
 
 private:
     scalar_t* output_;
